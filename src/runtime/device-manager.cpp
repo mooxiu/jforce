@@ -213,10 +213,8 @@ PJRT_Buffer *DeviceManager::createBufferFromForgedTgtPointers(
   size_t rank = subtensorDims.size();
   // pointing to a memory on host, host does not know the size
   // To make it work on TPU, we have to do it here
-  // FIXME(sharding-cache): the cached buffer is reused without checking its
-  // sharding. It may be a previous kernel's output in a different sharding than
-  // this kernel's input (per-kernel ILP, or outputs != inputs), so the local
-  // shard may have the wrong shape or hold the wrong part of the tensor.
+  // A hit has the right shape and sharding: JitManager::prepareInputBuffers
+  // writes back and drops a cached tensor that does not match.
   auto cache = deviceBuffersCache.getBuffer(dataSrc, deviceIdx);
   if (cache.has_value() && cache.value().bufferPtr != nullptr) {
     return cache.value().bufferPtr;

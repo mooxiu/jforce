@@ -80,11 +80,16 @@ public:
 // The shard one device holds: [start, end) on each dim of the full tensor.
 using ShardSlices = llvm::SmallVector<std::pair<size_t, size_t>>;
 
+// DeviceBufferSlot means a shard that owned by a device.
 struct DeviceBufferSlot {
   PJRT_Buffer *bufferPtr;
   // Where this shard sits in the full (row-major) tensor, used by readback.
   ShardSlices slices;
+  // The full shape of the complete tensor shape.
+  // For a tensor, it might be sharded into several different devices, this fullShape for all device buffer slot should be the same.
   llvm::SmallVector<int64_t> fullShape;
+  // size in byte of those stored in this buffer.
+  // e.g., f64 -> 8
   size_t elementSize = 0;
 };
 

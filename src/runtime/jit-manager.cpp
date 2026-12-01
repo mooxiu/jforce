@@ -516,6 +516,45 @@ void JitManager::prepareInputBuffers(
   // TODO: be compatible with existing plugins.
   // currently only consider TPU runtime plugin
 
+  // The device buffer cache is keyed by address only. If the cached tensor has
+  // another shape or sharding than this launch needs, write it back to the
+  // host copy (it may be newer than the host copy) and drop it, so the loop
+  // below uploads it again. e.g. QVV(NVIR,iQVV,NVIR) is at the same address
+  // for every call, cached as [380,1,380] and now needed as [380,2,380].
+  // Done before the loop so that no device holds a buffer that gets dropped.
+  for (unsigned argIdx = 0; argIdx < count; argIdx++) {
+    const TensorDesc &arg = args[argIdx];
+    if (arg.isLiteral) {
+      continue;
+    }
+    auto cached = deviceManager.deviceBuffersCache.getBuffers(arg.data);
+    if (!cached.has_value()) {
+      continue;
+    }
+    bool same = true;
+    for (size_t devIdx = 0; devIdx < cached->size(); devIdx++) {
+      const DeviceBufferSlot &slot = (*cached)[devIdx];
+      if (slot.bufferPtr == nullptr) {
+        continue;
+      }
+      auto devPos = getDevPosInMesh(devIdx, sharder.deviceMesh);
+      if (llvm::ArrayRef<int64_t>(slot.fullShape) !=
+              llvm::ArrayRef<int64_t>(arg.shape) ||
+          slot.slices != getShardSlices(arg.shape, sd[argIdx], devPos)) {
+        same = false;
+      }
+    }
+    if (same) {
+      continue;
+    }
+    size_t cachedBytes = (*cached)[0].elementSize;
+    for (int64_t dimSize : (*cached)[0].fullShape) {
+      cachedBytes *= dimSize;
+    }
+    deviceManager.moveDataToHostBuffer(arg.data, cachedBytes);
+    deviceManager.invalidateDeviceBuffers(arg.data, cachedBytes);
+  }
+
   // TODO: this should be parallelized
   for (size_t devIdx = 0; devIdx < sharder.deviceCount; devIdx++) {
     auto devPos = getDevPosInMesh(devIdx, sharder.deviceMesh);
