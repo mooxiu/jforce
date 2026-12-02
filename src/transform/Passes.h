@@ -36,11 +36,13 @@ namespace xla_jit {
   std::unique_ptr<mlir::Pass> createFoldRepeatConversionsPass();
   std::unique_ptr<mlir::Pass> createRecognizeMinMaxPass();
   std::unique_ptr<mlir::Pass> createShardPass();
+  std::unique_ptr<mlir::Pass> createDotFormationPass();
 
   void registerMemOpsFoldingPass();
   void registerCleanTempsPass();
   void registerAnnotatePass();
   void registerAliasingPass();
+  void registerDotFormationPass();
   void registerShapeInferPass();
   [[deprecated("Avoid use this")]]
   void registerTrimArgsPass(); 
