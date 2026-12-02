@@ -128,6 +128,7 @@ int64_t __botw_jit_code(void *JitCode, int64_t NumArgs, void **TgtArgs,
                                     ArgPtrs, ArgTypes);
   }
   assert(l2Cache);
+  jm.recordLaunch(l2Cache, NumArgs, ArgPtrs, ArgTypes);
   auto newArgs = assembleXLAFuncArgs(l2Cache->kernelFuncTypes, NumHostArgs,
                                      ArgTypes, TgtArgs);
   auto launchArgs = (struct KernelArgs){.inputArgCount = unsigned(NumArgs),

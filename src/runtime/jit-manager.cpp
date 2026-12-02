@@ -121,20 +121,11 @@ static TargetDeviceType getTargetDeviceFromEnv() {
   return TargetDeviceType::INVALID;
 }
 
-static std::string getProfileFileFromEnv() {
-  const char *path = std::getenv("JFORCE_PROFILE_FILE");
-  if (!path || *path == '\0') {
-    llvm::report_fatal_error("JFORCE_PROFILE_FILE is missing, will use default!");
-  }
-  std::string name(path);
-  return name;
-}
-
 JitManager::JitManager()
     : pjrtApi(loadPjrtAPi()), pjrtClient(getPJRTClient(pjrtApi)),
       targetDeviceTy(getTargetDeviceFromEnv()), cacheManager(context),
       deviceManager(pjrtApi, pjrtClient, targetDeviceTy),
-      sharder(deviceManager.pjrtDevices_.size(), getProfileFileFromEnv()) {
+      sharder(deviceManager.pjrtDevices_.size()) {
   // Initialize context
   mlir::DialectRegistry registry;
   registry
@@ -148,6 +139,30 @@ JitManager::JitManager()
   mlir::LLVM::registerInlinerInterface(registry);
   this->context.appendDialectRegistry(registry);
   SET_XLA_FLAG();
+
+  // Sharding phases:
+  // - JFORCE_FLOW_OUT=<file>: profiling phase. Run every kernel replicated and
+  //   record the kernel flow into <file> at exit.
+  // - JFORCE_FLOW_IN=<file>: tuned phase. Tune the flow in <file> once, here,
+  //   and run every kernel with its plan.
+  // - neither: run every kernel replicated.
+  const char *flowOut = std::getenv("JFORCE_FLOW_OUT");
+  const char *flowIn = std::getenv("JFORCE_FLOW_IN");
+  if (flowOut && flowIn) {
+    llvm::errs() << "Set only one of JFORCE_FLOW_OUT and JFORCE_FLOW_IN\n";
+    std::exit(EXIT_FAILURE);
+  }
+  if (flowOut) {
+    flowRecorder.emplace(flowOut);
+  }
+  if (flowIn) {
+    programPlan = tuneProgram(loadKernelFlow(flowIn), context, sharder.meshAxes);
+    for (const auto &[flowKey, plan] : *programPlan) {
+      llvm::errs() << "[sharding] kernel [";
+      llvm::interleaveComma(flowKey, llvm::errs());
+      llvm::errs() << "] args: " << toStr(plan.args) << "\n";
+    }
+  }
 }
 
 JitManager &JitManager::getInstance() {
@@ -388,14 +403,39 @@ mlir::ModuleOp JitManager::annotateDeviceMeshInfo(mlir::ModuleOp moduleOp) {
   return moduleOp;
 }
 
+// The plan a kernel is compiled with, by phase (see JitManager()).
+KernelPlan JitManager::getKernelPlan(const FlowKey &flowKey,
+                                     func::FuncOp kernelFunc) {
+  if (!programPlan) {
+    return getReplicatedPlan(kernelFunc);
+  }
+  auto it = programPlan->find(flowKey);
+  if (it == programPlan->end()) {
+    llvm::errs() << "[sharding] kernel [";
+    llvm::interleaveComma(flowKey, llvm::errs());
+    llvm::errs() << "] is not in the kernel flow, it runs replicated\n";
+    return getReplicatedPlan(kernelFunc);
+  }
+  return it->second;
+}
+
 L2JitMetas *
 JitManager::createL2JitMetas(const llvm::SmallVector<uint64_t, 128> &key,
                              mlir::func::FuncOp kernelFunc,
                              size_t kernelFingerprint) {
-  mlir::OpBuilder opBuilder(&this->context);
+  // The L2 key with the JitCode address (key[0]), which changes between runs,
+  // replaced by the hash of the JitCode text.
+  FlowKey flowKey(key.begin(), key.end());
+  flowKey[0] = kernelFingerprint;
+
+  // Recorded before annotatePlan: the flow keeps the StableHLO before sharding.
+  if (flowRecorder) {
+    flowRecorder->addKernel(flowKey, kernelFunc);
+  }
+  KernelPlan plan = getKernelPlan(flowKey, kernelFunc);
+
   auto moduleOp = kernelFunc->getParentOfType<mlir::ModuleOp>();
   moduleOp = annotateDeviceMeshInfo(moduleOp);
-  auto plan = buildGraph(kernelFunc).tune(sharder.meshAxes);
   KernelIOShardings ioShardings =
       annotatePlan(kernelFunc, plan, sharder.meshName);
   auto kernelFuncStr = getMLIROperationAsString(moduleOp);
@@ -404,11 +444,19 @@ JitManager::createL2JitMetas(const llvm::SmallVector<uint64_t, 128> &key,
   auto funcTypes = kernelFunc.getFunctionType().getInputs();
   std::vector<mlir::Type> argTypesVec(funcTypes.begin(), funcTypes.end());
   L2JitMetas l2Cache(exec, std::move(argTypesVec), std::move(kernelFuncStr),
-                     std::move(ioShardings), kernelFingerprint);
+                     std::move(ioShardings), kernelFingerprint,
+                     std::move(flowKey));
   return cacheManager.insertL2CacheAndReturn(
       key, std::move(l2Cache),
       [this](PJRT_LoadedExecutable *e) { this->destroyLoadedExecutable(e); });
 };
+
+void JitManager::recordLaunch(const L2JitMetas *l2Cache, int64_t NumArgs,
+                              void **ArgPtrs, int64_t *ArgTypes) {
+  if (flowRecorder) {
+    flowRecorder->addLaunch(l2Cache->flowKey, NumArgs, ArgPtrs, ArgTypes);
+  }
+}
 
 L2JitMetas *JitManager::getOrCompileKernel(void *JitCode, int64_t NumArgs,
                                            void **TgtArgs, int64_t *ArgSizes,
@@ -647,7 +695,6 @@ void JitManager::manageOutBuffers(int inArgsCount,
 }
 
 void JitManager::launch(const L2JitMetas* l2Cache, KernelArgs *kernelArgs) {
-  auto idAndStartPair = sharder.startRecordProfile(l2Cache->ioShardings.inputs, l2Cache->kernelFingerprint, *kernelArgs);
   DEBUG_PRINT("Enter launchKernelOnMultiDevices");
   // TODO: improve this when it becomes slow
   // InputBufs[deviceId][argIdx]
@@ -701,13 +748,6 @@ void JitManager::launch(const L2JitMetas* l2Cache, KernelArgs *kernelArgs) {
                      l2Cache->ioShardings.outputs);
   }
   DEBUG_PRINT("Finish manage out buffers");
-  sharder.endRecordProfile(idAndStartPair.first, std::move(idAndStartPair.second));
   return;
 }
 
-
-void JitManager::tune() {
-  llvm::DenseMap<size_t, func::FuncOp> map;
-  llvm::SmallVector<size_t> series;
-  this->tuner.tune(this->context, map, series, sharder.meshAxes);
-};

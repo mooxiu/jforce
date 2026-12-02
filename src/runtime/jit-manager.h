@@ -19,6 +19,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "runtime/sharding/sharding-profile.h"
 #include "runtime/sharding/sharding-tuner.h"
 #include "sharding/sharding-types.h"
 #include "sharding/sharder.h"
@@ -39,14 +40,19 @@ struct L2JitMetas {
   // Why: same code with different runtime size can be autotuned.
   size_t kernelFingerprint;
 
+  // This kernel in the kernel flow (see FlowKey), computed once here so that
+  // every launch can record it.
+  FlowKey flowKey;
+
   L2JitMetas() = delete;
   L2JitMetas(PJRT_LoadedExecutable *exe,
              std::vector<mlir::Type> kernelFuncTypes, std::string kernelFuncStr,
-             KernelIOShardings ioShardings, size_t kernelFingerprint)
+             KernelIOShardings ioShardings, size_t kernelFingerprint,
+             FlowKey flowKey)
       : exe(exe), kernelFuncTypes(std::move(kernelFuncTypes)),
         kernelFuncStr(std::move(kernelFuncStr)),
         ioShardings(std::move(ioShardings)),
-        kernelFingerprint(kernelFingerprint) {};
+        kernelFingerprint(kernelFingerprint), flowKey(std::move(flowKey)) {};
 };
 
 class CacheManager {
@@ -155,7 +161,16 @@ private:
   CacheManager cacheManager;
   DeviceManager deviceManager;
   Sharder sharder;
-  ShardingTuner tuner;
+
+  // Sharding phases, chosen by environment variables (see JitManager()).
+  // Profiling phase: records the kernel flow of this run.
+  std::optional<FlowRecorder> flowRecorder;
+  // Tuned phase: the plan for the flow of an earlier run.
+  std::optional<ProgramPlan> programPlan;
+
+  KernelPlan getKernelPlan(const FlowKey &flowKey,
+                           mlir::func::FuncOp kernelFunc);
+
   L2JitMetas *createL2JitMetas(const llvm::SmallVector<uint64_t, 128> &key,
                                mlir::func::FuncOp kernelFunc,
                                size_t kernelFingerprint);
@@ -190,6 +205,10 @@ public:
                                  int64_t *ArgSizes, void **ArgPtrs,
                                  int64_t *ArgTypes);
 
+  // Profiling phase: add this launch to the flow. Does nothing otherwise.
+  void recordLaunch(const L2JitMetas *l2Cache, int64_t NumArgs,
+                    void **ArgPtrs, int64_t *ArgTypes);
+
   mlir::func::FuncOp lowerToStableHLO(mlir::ModuleOp moduleOp);
   bool invalidateCachedDeviceBuffers(void *forgedTgtPtr, size_t size);
   void moveDataToHostBuffer(void *hostPtr, size_t size);
@@ -201,7 +220,5 @@ public:
                const std::string &kernelFuncStr);
 
   void launch(const L2JitMetas *l2Cache, KernelArgs *kernelArgs);
-
-  void tune();
 };
 #endif
