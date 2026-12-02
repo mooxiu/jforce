@@ -83,6 +83,10 @@ void createLowerToStableHLOPassPipeline(PassManager& pm, bool hasWorkdistribute)
   createTranslateToStableHLOPipeline(pm);
 
   auto &nestedPMPhase4 = pm.nest<mlir::func::FuncOp>();
+  // Contractions raised from loops: reduce(mul(broadcast, broadcast)) ->
+  // dot_general. Before the simplification, which removes the identity
+  // broadcasts and transposes these patterns leave.
+  nestedPMPhase4.addPass(xla_jit::createDotFormationPass());
   nestedPMPhase4.addPass(
       stablehlo::createStablehloAggressiveSimplificationPass());
   nestedPMPhase4.addPass(xla_jit::createAliasingPass());
