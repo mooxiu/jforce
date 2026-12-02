@@ -702,6 +702,17 @@ static void translateOperation(
         }
       }
 
+      // Scalar to the whole array, e.g. c = 0.0: broadcast it to the array.
+      auto fromTy = llvm::cast<RankedTensorType>(assignFromVal.getType());
+      if (assignToRefVal.triplets.empty() && fromTy.getRank() == 0 &&
+          rootTy.getRank() > 0) {
+        auto arrayTy =
+            RankedTensorType::get(rootTy.getShape(), fromTy.getElementType());
+        assignFromVal = stablehlo::BroadcastInDimOp::create(
+            opBuilder, assignOp.getLoc(), arrayTy, assignFromVal,
+            llvm::ArrayRef<int64_t>{});
+      }
+
       if (assignToRefVal.triplets.empty() || isFullSlice) {
         state.memoryMap[assignToRefVal.root] = assignFromVal;
       } else {
