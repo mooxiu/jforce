@@ -33,20 +33,18 @@ static bool foldLoadOpWithConstant(OpBuilder &opBuilder, fir::LoadOp loadOp,
   return true;
 }
 
+// The value of a by-value literal: the low bits of its 64-bit slot for its
+// type, sign-extended. Zero and negative values are valid: a shape argument
+// can be a loop bound, e.g. the lower bound 0 of `do i = 0, n - 1`.
 static int retrieveConstVal(Type argType, IntegerAttr intAttr) {
   auto eleTy = getDTypeFromValueType(argType);
   assert((eleTy == DType::I32 || eleTy == DType::I64) &&
          "Supposed to be shape size!\n");
   auto eleVal = extractLiteralPtr(intAttr.getInt(), eleTy);
-  assert(eleVal.valI32 == 0 || eleVal.valI64 == 0);
-  assert(eleVal.valI32 > 0 || eleVal.valI32 > 0);
-  int constVal; 
-  if (eleVal.valI32 > 0) {
-    constVal = eleVal.valI32;
-  } else if (eleVal.valI64 > 0) {
-    constVal = eleVal.valI64;
+  if (eleTy == DType::I32) {
+    return eleVal.valI32;
   }
-  return constVal;
+  return eleVal.valI64;
 }
 
 static llvm::SmallVector<fir::LoadOp> collectLoadFromShapeVal(
