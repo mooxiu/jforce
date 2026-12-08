@@ -4,8 +4,11 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/OwningOpRef.h"
+#include "mlir/Parser/Parser.h"
 #include "mlir/Support/LLVM.h"
 #include "runtime/sharding/sharding-codec.h"
+#include "runtime/sharding/sharding-profile.h"
 #include "runtime/sharding/sharding-types.h"
 #include "shardy/dialect/sdy/ir/dialect.h"
 #include "shardy/dialect/sdy/ir/utils.h"
@@ -15,6 +18,7 @@
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/raw_ostream.h"
 #include <cstdlib>
+#include <map>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -222,6 +226,8 @@ static OpStrategy getReplicatedStrategy(Operation *op) {
   return strategy;
 }
 
+// TODO: currently only matmul and element-wise operation have strategies other than replication!
+// Should add more into this.
 static llvm::SmallVector<OpStrategy>
 getOpStrategies(Operation *op, llvm::ArrayRef<MeshAxis> meshAxes) {
   llvm::SmallVector<OpStrategy> strategies;
@@ -454,6 +460,64 @@ static void addIlpEdge(Highs &highs, HighsInt firstV, size_t kv,
   }
 }
 
+// Evaluation baseline (JFORCE_SHARDING=naive): no ILP.
+static bool isNaiveMode() {
+  const char *mode = std::getenv("JFORCE_SHARDING");
+  return mode && llvm::StringRef(mode) == "naive";
+}
+
+// Evaluation baseline (JFORCE_SHARDING=shardy): kernel arguments get their
+// naive layout, op results are left to Shardy's propagation in XLA.
+static bool isShardyMode() {
+  const char *mode = std::getenv("JFORCE_SHARDING");
+  return mode && llvm::StringRef(mode) == "shardy";
+}
+
+// The naive sharding of every tensor, kernel arguments and op results alike:
+// the mesh taken as one dimension, dim 0 split over all devices; replicated
+// for a scalar or when the devices do not divide dim 0. Axes of size 1 split
+// nothing and are left out, as getMatmulStrategies does.
+static TensorSharding getNaiveLayout(RankedTensorType type,
+                                     llvm::ArrayRef<MeshAxis> meshAxes) {
+  TensorSharding layout(type.getRank());
+  if (type.getRank() == 0) {
+    return layout;
+  }
+  int64_t devices = 1;
+  for (const MeshAxis &axis : meshAxes) {
+    devices *= axis.size;
+  }
+  if (type.getDimSize(0) % devices != 0) {
+    return layout;
+  }
+  for (const MeshAxis &axis : meshAxes) {
+    if (axis.size > 1) {
+      layout[0].push_back(axis);
+    }
+  }
+  return layout;
+}
+
+// The naive choice for an op: the strategy whose first result has the naive
+// layout, else replicated.
+static OpStrategy getNaiveStrategy(Operation *op,
+                                   llvm::ArrayRef<MeshAxis> meshAxes) {
+  if (op->getNumResults() == 0) {
+    return getReplicatedStrategy(op);
+  }
+  auto type = llvm::dyn_cast<RankedTensorType>(op->getResult(0).getType());
+  if (!type) {
+    return getReplicatedStrategy(op);
+  }
+  TensorSharding naive = getNaiveLayout(type, meshAxes);
+  for (const OpStrategy &strategy : getOpStrategies(op, meshAxes)) {
+    if (compare(strategy.results[0], naive) == 0) {
+      return strategy;
+    }
+  }
+  return getReplicatedStrategy(op);
+}
+
 // Run ILP model to find the best sharding strategy for each operation.
 // min sum_v c_v^T s_v + sum_(v,u) sum_ij R_vu,ij e_vu,ij
 // - v ranges over ops. Kernel arguments are replicated, so slicing them for any
@@ -461,22 +525,11 @@ static void addIlpEdge(Highs &highs, HighsInt firstV, size_t kv,
 // - s_v binary and one-hot.
 // - e_vu continuous in [0, 1]; the constraints force e_vu = s_v s_u^T.
 ShardingPlan
-Graph::tune(llvm::ArrayRef<MeshAxis> meshAxes) {
-  // Evaluation baseline (JFORCE_SHARDING=naive): no ILP, every op takes its
-  // first strategy that shards dim 0 of its first result, else replicated.
-  const char *mode = std::getenv("JFORCE_SHARDING");
-  if (mode && llvm::StringRef(mode) == "naive") {
+Graph::tuneForTesting(llvm::ArrayRef<MeshAxis> meshAxes) {
+  if (isNaiveMode()) {
     ShardingPlan chosen;
     for (Operation *op : opSet) {
-      auto candidates = getOpStrategies(op, meshAxes);
-      chosen[op] = getReplicatedStrategy(op);
-      for (const OpStrategy &strategy : candidates) {
-        if (!strategy.results.empty() && !strategy.results[0].empty() &&
-            !strategy.results[0][0].empty()) {
-          chosen[op] = strategy;
-          break;
-        }
-      }
+      chosen[op] = getNaiveStrategy(op, meshAxes);
     }
     return chosen;
   }
@@ -565,112 +618,433 @@ double getPlanCost(const Graph &graph, const ShardingPlan &plan) {
   return cost;
 }
 
-KernelIOShardings annotatePlan(func::FuncOp kernel, const ShardingPlan &plan,
+
+///
+///
+/// Tuning a whole kernel flow
+///
+///
+
+KernelPlan getDefaultReplicatedPlan(func::FuncOp kernel) {
+  KernelPlan plan;
+  for (Operation &op : kernel.getBody().front().without_terminator()) {
+    plan.ops.push_back(getReplicatedStrategy(&op));
+  }
+  for (Type type : kernel.getArgumentTypes()) {
+    plan.args.push_back(
+        TensorSharding(llvm::cast<RankedTensorType>(type).getRank()));
+  }
+  return plan;
+}
+
+// Bytes one device holds of a tensor of `type` with this sharding.
+static double getShardBytes(Type type, const TensorSharding &sharding) {
+  double bytes = getBytes(type);
+  for (const DimSharding &dim : sharding) {
+    for (const MeshAxis &axis : dim) {
+      bytes /= axis.size;
+    }
+  }
+  return bytes;
+}
+
+// Weight of device memory in the objective, per byte one device holds. It is
+// small, so it only breaks ties between plans with the same communication:
+// e.g. an array only read by elementwise ops costs no communication whether it
+// is replicated or split; with this weight the split one wins.
+// TODO: a memory budget per device as a constraint, so that an array too
+// large for one device must be split.
+static constexpr double kMemoryCostPerByte = 1e-3;
+
+// Kernel arguments that must share one layout.
+// A plan is per kernel, so a kernel argument (flow key, argument index) has
+// one layout for all its launches; an array on the device also has one. So
+// the arguments an array is passed to, and the arrays passed to an argument,
+// form one group with one layout.
+// e.g. c = 0 (kernel h0), then c = c + a @ b (kernel h1): c is argument 0 of
+// h0 and argument 2 of h1, so h0:0 and h1:2 are one group; a (h1:0) and
+// b (h1:1) are a group each.
+struct ArgGroups {
+  // Group of each argument of each kernel, by flow key; -1 for a by-value
+  // scalar.
+  std::map<FlowKey, std::vector<int64_t>> ofKernel;
+  // Number of arrays in each group.
+  std::vector<int64_t> arrayCounts;
+};
+
+static ArgGroups groupArgs(const KernelFlow &flow) {
+  // Union-find over array ids: two arrays passed to the same argument join.
+  std::vector<int64_t> parent;
+  auto find = [&](int64_t a) {
+    while (parent[a] != a) {
+      a = parent[a];
+    }
+    return a;
+  };
+  // The first array passed to each argument.
+  std::map<std::pair<FlowKey, size_t>, int64_t> firstArray;
+  for (const KernelLaunch &launch : flow.launches) {
+    for (size_t argIdx = 0; argIdx < launch.arrayIds.size(); argIdx++) {
+      int64_t arrayId = launch.arrayIds[argIdx];
+      if (arrayId < 0) {
+        continue;
+      }
+      while (static_cast<int64_t>(parent.size()) <= arrayId) {
+        parent.push_back(parent.size());
+      }
+      auto [it, inserted] =
+          firstArray.try_emplace({launch.kernel, argIdx}, arrayId);
+      if (!inserted) {
+        parent[find(arrayId)] = find(it->second);
+      }
+    }
+  }
+
+  // Number the groups in order of array id, so every run numbers them alike.
+  ArgGroups groups;
+  std::map<int64_t, int64_t> groupOfRoot;
+  for (int64_t arrayId = 0; arrayId < static_cast<int64_t>(parent.size());
+       arrayId++) {
+    auto [it, inserted] =
+        groupOfRoot.try_emplace(find(arrayId), groupOfRoot.size());
+    if (inserted) {
+      groups.arrayCounts.push_back(0);
+    }
+    groups.arrayCounts[it->second]++;
+  }
+  for (const KernelLaunch &launch : flow.launches) {
+    std::vector<int64_t> &argGroups = groups.ofKernel[launch.kernel];
+    argGroups.resize(launch.arrayIds.size(), -1);
+  }
+  for (const auto &[arg, arrayId] : firstArray) {
+    groups.ofKernel[arg.first][arg.second] = groupOfRoot.at(find(arrayId));
+  }
+  return groups;
+}
+
+// Sharding of each argument of a kernel: the layout of its group, or
+// replicated for a by-value scalar.
+static TensorShardings getArgShardings(func::FuncOp kernel,
+                                       llvm::ArrayRef<int64_t> argGroups,
+                                       const TensorShardings &groupLayouts) {
+  TensorShardings args;
+  for (size_t argIdx = 0; argIdx < argGroups.size(); argIdx++) {
+    if (argGroups[argIdx] < 0) {
+      auto type = llvm::cast<RankedTensorType>(
+          kernel.getArgument(argIdx).getType());
+      args.push_back(TensorSharding(type.getRank()));
+      continue;
+    }
+    args.push_back(groupLayouts[argGroups[argIdx]]);
+  }
+  return args;
+}
+
+// The ILP columns of one kernel: one node per op.
+struct KernelNodes {
+  llvm::DenseMap<Operation *, llvm::SmallVector<OpStrategy>> strategies;
+  llvm::DenseMap<Operation *, HighsInt> firstCol;
+};
+
+// Add one kernel, launched `count` times, to the ILP: its op nodes, its
+// op -> op edges, and the edges to the groups of its arguments:
+// - input: group g -> each op using the argument, cost R(L_g, operand
+//   sharding the op needs);
+// - output: the op whose result is returned for the argument -> group g,
+//   cost R(result sharding, L_g). An argument returned as is has no output
+//   edge: it keeps L_g.
+// Every cost is multiplied by `count`.
+static KernelNodes
+addKernelToIlp(Highs &highs, func::FuncOp kernel,
+               llvm::ArrayRef<int64_t> argGroups, int64_t count,
+               llvm::ArrayRef<llvm::SmallVector<TensorSharding>> layouts,
+               llvm::ArrayRef<HighsInt> groupCol,
+               llvm::ArrayRef<MeshAxis> meshAxes) {
+  KernelNodes nodes;
+  Graph graph = buildGraph(kernel);
+  // Ops are visited in program order, not in the order of graph.opSet, so
+  // that the ILP and the tie it picks are the same in every run.
+  Block &body = kernel.getBody().front();
+
+  // Op nodes.
+  for (Operation &opRef : body.without_terminator()) {
+    Operation *op = &opRef;
+    nodes.strategies[op] = getOpStrategies(op, meshAxes);
+    llvm::SmallVector<double> costs;
+    for (const OpStrategy &strategy : nodes.strategies[op]) {
+      costs.push_back(count * getCommCost(op, strategy));
+    }
+    nodes.firstCol[op] = addIlpNode(highs, costs);
+  }
+
+  // Op -> op edges.
+  for (Operation &opRef : body.without_terminator()) {
+    auto edgesIt = graph.edgeMap.find(&opRef);
+    if (edgesIt == graph.edgeMap.end()) {
+      continue;
+    }
+    for (const Edge &edge : edgesIt->second) {
+      const auto &src = nodes.strategies[edge.srcOp];
+      const auto &tgt = nodes.strategies[edge.tgtOp];
+      std::vector<double> R(src.size() * tgt.size());
+      for (size_t i = 0; i < src.size(); ++i) {
+        for (size_t j = 0; j < tgt.size(); ++j) {
+          R[i * tgt.size() + j] =
+              count * getEdgeReshardCost(edge, src[i], tgt[j]);
+        }
+      }
+      addIlpEdge(highs, nodes.firstCol[edge.srcOp], src.size(),
+                 nodes.firstCol[edge.tgtOp], tgt.size(), R);
+    }
+  }
+
+  // Inputs: group -> op.
+  for (Operation &opRef : body.without_terminator()) {
+    Operation *op = &opRef;
+    const auto &tgt = nodes.strategies[op];
+    for (OpOperand &operand : op->getOpOperands()) {
+      auto arg = llvm::dyn_cast<BlockArgument>(operand.get());
+      if (!arg || argGroups[arg.getArgNumber()] < 0) {
+        continue;
+      }
+      int64_t group = argGroups[arg.getArgNumber()];
+      const auto &src = layouts[group];
+      std::vector<double> R(src.size() * tgt.size());
+      for (size_t i = 0; i < src.size(); ++i) {
+        for (size_t j = 0; j < tgt.size(); ++j) {
+          R[i * tgt.size() + j] =
+              count * getReshardCost(src[i],
+                                     tgt[j].operands[operand.getOperandNumber()],
+                                     arg.getType());
+        }
+      }
+      addIlpEdge(highs, groupCol[group], src.size(), nodes.firstCol[op],
+                 tgt.size(), R);
+    }
+  }
+
+  // Outputs: op -> group. Result i is written back to argument i.
+  auto ret = llvm::cast<func::ReturnOp>(body.getTerminator());
+  for (OpOperand &operand : ret->getOpOperands()) {
+    int64_t group = argGroups[operand.getOperandNumber()];
+    auto result = llvm::dyn_cast<OpResult>(operand.get());
+    if (group < 0 || !result) {
+      // A by-value scalar is not written back; an argument returned as is
+      // keeps its layout.
+      // TODO: an argument returned as another argument (a copy) is not
+      // counted.
+      continue;
+    }
+    Operation *op = result.getOwner();
+    const auto &src = nodes.strategies[op];
+    const auto &tgt = layouts[group];
+    std::vector<double> R(src.size() * tgt.size());
+    for (size_t i = 0; i < src.size(); ++i) {
+      for (size_t j = 0; j < tgt.size(); ++j) {
+        R[i * tgt.size() + j] =
+            count * getReshardCost(src[i].results[result.getResultNumber()],
+                                   tgt[j], result.getType());
+      }
+    }
+    addIlpEdge(highs, nodes.firstCol[op], src.size(), groupCol[group],
+               tgt.size(), R);
+  }
+  return nodes;
+}
+
+// Index of the chosen column among `count` one-hot columns from `first`.
+static size_t getChosen(const std::vector<double> &value, HighsInt first,
+                        size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    if (value[first + i] > 0.5) {
+      return i;
+    }
+  }
+  llvm::errs() << "The ILP solution chooses nothing for a node!\n";
+  std::exit(EXIT_FAILURE);
+}
+
+ProgramPlan tuneProgram(const KernelFlow &flow, MLIRContext &ctx,
+                        llvm::ArrayRef<MeshAxis> meshAxes) {
+  // Parse serialized stablehlo kernel functions into `kernels`, for the purpose of computing cost.
+  std::map<FlowKey, func::FuncOp> kernels;
+  // Owns the parsed modules: each FuncOp in `kernels` lives in one of them.
+  std::vector<OwningOpRef<ModuleOp>> modules;
+  for (const auto &[kernelKey, stablehlo] : flow.kernels) {
+    OwningOpRef<ModuleOp> module =
+        parseSourceString<ModuleOp>(stablehlo, ParserConfig(&ctx));
+    if (!module) {
+      llvm::errs() << "Cannot parse a kernel of the kernel flow\n";
+      std::exit(EXIT_FAILURE);
+    }
+    kernels[kernelKey] = module->lookupSymbol<func::FuncOp>("main");
+    modules.push_back(std::move(module));
+  }
+
+  // How many times each kernel runs.
+  std::map<FlowKey, int64_t> counts;
+  for (const KernelLaunch &launch : flow.launches) {
+    func::FuncOp kernel = kernels.at(launch.kernel);
+    if (launch.arrayIds.size() != kernel.getNumArguments()) {
+      llvm::errs() << "A launch has " << launch.arrayIds.size()
+                   << " arguments, its kernel "
+                   << kernel.getNumArguments() << "\n";
+      std::exit(EXIT_FAILURE);
+    }
+    counts[launch.kernel]++;
+  }
+
+  ArgGroups groups = groupArgs(flow);
+
+  // The type of each group, from the arguments in it.
+  std::vector<RankedTensorType> groupTypes(groups.arrayCounts.size());
+  for (const auto &[kernelKey, argGroups] : groups.ofKernel) {
+    for (size_t argIdx = 0; argIdx < argGroups.size(); argIdx++) {
+      int64_t group = argGroups[argIdx];
+      if (group < 0) {
+        continue;
+      }
+      auto type = llvm::cast<RankedTensorType>(
+          kernels.at(kernelKey).getArgument(argIdx).getType());
+      if (groupTypes[group] && groupTypes[group] != type) {
+        llvm::errs() << "Arguments of two shapes share one layout, not "
+                        "supported\n";
+        std::exit(EXIT_FAILURE);
+      }
+      groupTypes[group] = type;
+    }
+  }
+
+  ProgramPlan plan;
+
+  // Baseline: every group its naive layout, every op its naive strategy.
+  // The shardy baseline uses the same plan, but annotatePlan drops the ops.
+  if (isNaiveMode() || isShardyMode()) {
+    TensorShardings groupLayouts;
+    for (RankedTensorType type : groupTypes) {
+      groupLayouts.push_back(getNaiveLayout(type, meshAxes));
+    }
+    for (const auto &[kernelKey, count] : counts) {
+      func::FuncOp kernel = kernels.at(kernelKey);
+      KernelPlan kernelPlan;
+      for (Operation &op : kernel.getBody().front().without_terminator()) {
+        kernelPlan.ops.push_back(getNaiveStrategy(&op, meshAxes));
+      }
+      kernelPlan.args = getArgShardings(kernel, groups.ofKernel.at(kernelKey),
+                                        groupLayouts);
+      plan[kernelKey] = std::move(kernelPlan);
+    }
+    return plan;
+  }
+
+  Highs highs;
+  highs.setOptionValue("output_flag", false);
+
+  // Group nodes: one column per layout, costing the memory its arrays take.
+  std::vector<llvm::SmallVector<TensorSharding>> layouts;
+  std::vector<HighsInt> groupCol;
+  for (size_t group = 0; group < groupTypes.size(); group++) {
+    RankedTensorType type = groupTypes[group];
+    layouts.push_back(getShardings(type, meshAxes));
+    llvm::SmallVector<double> costs;
+    for (const TensorSharding &layout : layouts.back()) {
+      costs.push_back(kMemoryCostPerByte * groups.arrayCounts[group] *
+                      getShardBytes(type, layout));
+    }
+    groupCol.push_back(addIlpNode(highs, costs));
+  }
+
+  // Op nodes and edges of every kernel.
+  std::map<FlowKey, KernelNodes> nodes;
+  for (const auto &[kernelKey, count] : counts) {
+    nodes[kernelKey] =
+        addKernelToIlp(highs, kernels.at(kernelKey),
+                       groups.ofKernel.at(kernelKey), count, layouts, groupCol,
+                       meshAxes);
+  }
+
+  highs.run();
+  if (highs.getModelStatus() != HighsModelStatus::kOptimal) {
+    llvm::errs() << "Sharding ILP is not solved to optimality!\n";
+    std::exit(EXIT_FAILURE);
+  }
+  const std::vector<double> &value = highs.getSolution().col_value;
+
+  TensorShardings groupLayouts;
+  for (size_t group = 0; group < layouts.size(); group++) {
+    size_t chosen = getChosen(value, groupCol[group], layouts[group].size());
+    groupLayouts.push_back(layouts[group][chosen]);
+  }
+  for (const auto &[kernelKey, kernelNodes] : nodes) {
+    func::FuncOp kernel = kernels.at(kernelKey);
+    KernelPlan kernelPlan;
+    for (Operation &op : kernel.getBody().front().without_terminator()) {
+      const auto &strategies = kernelNodes.strategies.at(&op);
+      size_t chosen =
+          getChosen(value, kernelNodes.firstCol.at(&op), strategies.size());
+      kernelPlan.ops.push_back(strategies[chosen]);
+    }
+    kernelPlan.args = getArgShardings(kernel, groups.ofKernel.at(kernelKey),
+                                      groupLayouts);
+    plan[kernelKey] = std::move(kernelPlan);
+  }
+  return plan;
+}
+
+KernelIOShardings annotatePlan(func::FuncOp kernel, const KernelPlan &plan,
                                llvm::StringRef meshName) {
   MLIRContext &ctx = *kernel.getContext();
   Block &entry = kernel.getBody().front();
   const unsigned numArgs = kernel.getNumArguments();
   auto ret = llvm::cast<func::ReturnOp>(entry.getTerminator());
-  if (ret.getNumOperands() != numArgs) {
-    kernel.emitError("expected one result per argument");
+  if (ret.getNumOperands() != numArgs || plan.args.size() != numArgs) {
+    kernel.emitError("expected one result and one sharding per argument");
     std::exit(EXIT_FAILURE);
   }
 
-  // Op results: the shardings chosen by the plan. XLA drops the sdy.sharding of
-  // op results when it imports the module into Shardy; only returned values
-  // keep theirs, as output shardings. So temporaries (not returned) get a
-  // sharding constraint instead, added below because it inserts new ops.
-  llvm::SmallVector<OpResult> temporaries;
+  // Op results: a sharding constraint each, because XLA drops the
+  // sdy.sharding of op results when it imports the module into Shardy.
+  // Collected first, because creating the constraints inserts new ops.
+  llvm::SmallVector<std::pair<OpResult, TensorSharding>> constraints;
+  size_t opIdx = 0;
   for (Operation &op : entry.without_terminator()) {
-    auto it = plan.find(&op);
-    if (it == plan.end()) {
-      op.emitError("the sharding plan has no strategy for this operation");
+    if (opIdx == plan.ops.size()) {
+      op.emitError("the sharding plan has fewer ops than the kernel");
       std::exit(EXIT_FAILURE);
     }
-    const OpStrategy &strategy = it->second;
-    for (unsigned j = 0; j < op.getNumResults(); j++) {
-      OpResult result = op.getResult(j);
-      // Scalars are always replicated, so they need no constraint.
-      if (!strategy.results[j].empty() &&
-        // TODO: currently the return operation use keep the last sharding by default,
-        // So we do not add constraint before.
-        // this might not be the best though. Check this decision later.
-          !llvm::is_contained(result.getUsers(), ret.getOperation())) {
-        temporaries.push_back(result);
-        continue;
+    const OpStrategy &strategy = plan.ops[opIdx];
+    opIdx += 1;
+    for (OpResult result : op.getResults()) {
+      const TensorSharding &sharding =
+          strategy.results[result.getResultNumber()];
+      // Scalars are always replicated, so they need no constraint. The shardy
+      // baseline constrains no op result: Shardy propagates the arguments'.
+      if (!sharding.empty() && !isShardyMode()) {
+        constraints.push_back({result, sharding});
       }
-      sdy::setSharding(result,
-                       toShardingAttr(ctx, meshName, strategy.results[j]));
     }
+  }
+  if (opIdx != plan.ops.size()) {
+    kernel.emitError("the sharding plan has more ops than the kernel");
+    std::exit(EXIT_FAILURE);
   }
 
   OpBuilder builder(&ctx);
-  for (OpResult result : temporaries) {
+  for (auto &[result, sharding] : constraints) {
     builder.setInsertionPointAfter(result.getOwner());
-    auto sharding = plan.at(result.getOwner()).results[result.getResultNumber()];
     auto constraint = sdy::ShardingConstraintOp::create(
         builder, result.getLoc(), result,
         toShardingAttr(ctx, meshName, sharding));
     result.replaceAllUsesExcept(constraint, constraint);
   }
 
-  // Inputs are replicated: each user slices its operand locally, at no cost.
-  // Outputs take the sharding of the value returned (the last write); an
-  // argument returned as is stays replicated.
-  KernelIOShardings ioShardings;
+  // Arguments: read in and written back with the layout of their array. The
+  // input and output shardings are the same, so the donation that
+  // AliasingPass set (tf.aliasing_output) stays valid.
   for (unsigned i = 0; i < numArgs; i++) {
-    auto type = llvm::cast<RankedTensorType>(kernel.getArgument(i).getType());
-    TensorSharding output(type.getRank());
-    if (auto result = llvm::dyn_cast<OpResult>(ret.getOperand(i))) {
-      output = plan.at(result.getOwner()).results[result.getResultNumber()];
-    }
-    ioShardings.inputs.push_back(TensorSharding(type.getRank()));
-    ioShardings.outputs.push_back(std::move(output));
+    auto attr = toShardingAttr(ctx, meshName, plan.args[i]);
+    sdy::setSharding(kernel.getArgument(i), attr);
+    kernel.setResultAttr(i, sdy::TensorShardingAttr::name, attr);
   }
-
-  // Annotate value shardings only; reshards to operand shardings are left to
-  // Shardy/XLA.
-  for (unsigned i = 0; i < numArgs; i++) {
-    sdy::setSharding(kernel.getArgument(i),
-                     toShardingAttr(ctx, meshName, ioShardings.inputs[i]));
-    kernel.setResultAttr(
-        i, sdy::TensorShardingAttr::name,
-        toShardingAttr(ctx, meshName, ioShardings.outputs[i]));
-    // Donation (set by AliasingPass) needs the input and output shards to have
-    // the same size on each device, so drop it when their shardings differ.
-    if (compare(ioShardings.inputs[i], ioShardings.outputs[i]) != 0) {
-      kernel.removeArgAttr(i, "tf.aliasing_output");
-    }
-  }
-  return ioShardings;
-}
-
-///
-///
-/// Sharding Tuner
-///
-///
-
-llvm::DenseMap<size_t, ShardingPlan>
-ShardingTuner::tune(MLIRContext &ctx,
-                    const llvm::DenseMap<size_t, func::FuncOp> &kernelsMap,
-                    const llvm::SmallVector<size_t> &series,
-                    llvm::ArrayRef<MeshAxis> meshAxes) {
-  llvm::DenseMap<size_t, ShardingPlan>
-      chosenPerKernel;
-  for (const size_t &hash : series) {
-    // A kernel repeated in the series is the same function: tune it once.
-    if (chosenPerKernel.contains(hash)) {
-      continue;
-    }
-    auto it = kernelsMap.find(hash);
-    if (it == kernelsMap.end()) {
-      llvm::errs() << "Hash not found in kernels Map!\n";
-      std::exit(EXIT_FAILURE);
-    }
-    chosenPerKernel[hash] = buildGraph(it->getSecond()).tune(meshAxes);
-  }
-
-  (void)ctx;
-  return chosenPerKernel;
+  return KernelIOShardings{plan.args, plan.args};
 }

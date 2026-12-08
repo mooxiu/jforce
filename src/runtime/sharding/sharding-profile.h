@@ -3,7 +3,6 @@
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "llvm/ADT/DenseMap.h"
-#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <string>

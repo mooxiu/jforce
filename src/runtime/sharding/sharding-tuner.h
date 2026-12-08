@@ -7,10 +7,15 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include <map>
 #include <utility>
+#include <vector>
 
 using namespace mlir;
 
+struct KernelFlow; // sharding-profile.h
+
+// TEST ONLY: the runtime uses KernelPlan and ProgramPlan.
 // The solution of the ILP for one kernel: the strategy chosen for each op.
 using ShardingPlan = llvm::DenseMap<Operation *, OpStrategy>;
 
@@ -27,7 +32,7 @@ getEleBinaryOpStrategies(mlir::RankedTensorType lhsType,
                          mlir::RankedTensorType rhsType,
                          llvm::ArrayRef<MeshAxis> meshAxes);
 
-// TODO: this is only used in tests for now.
+// TEST ONLY: the runtime does not prune strategies.
 // Optional heuristic: nullptr means the operand has no selected producer.
 // Keep the candidate whose result is the producer's sharding, or the join of
 // both producers' shardings (see the sharding lattice in sharding-types.h).
@@ -61,37 +66,53 @@ struct Graph {
   void addEdge(Operation *srcOp, Operation *tgtOp,
                std::pair<int, int> valuePair);
 
-  // Solve the ILP over this graph and return the chosen strategy of each op.
+  // TEST ONLY: the runtime uses tuneProgram.
+  // Solve the ILP over this graph alone, arguments replicated, and return the
+  // chosen strategy of each op.
   // Returned shardings reference meshAxes; its storage must outlive them.
-  ShardingPlan tune(llvm::ArrayRef<MeshAxis> meshAxes);
+  ShardingPlan tuneForTesting(llvm::ArrayRef<MeshAxis> meshAxes);
 };
 
 // One graph per kernel: every op before func.return and the edges between them.
-// Kernel arguments are replicated, so they need no nodes.
+// Kernel arguments are not in it: tuneProgram adds their nodes.
 Graph buildGraph(func::FuncOp kernel);
 
+// TEST ONLY: checks the result of tuneForTesting.
 // Objective value of a plan: sum of c_v over ops plus R_vu over edges.
 // The plan must contain every op of the graph.
 double getPlanCost(const Graph &graph, const ShardingPlan &plan);
 
-// Annotate the value sharding of every value: op results (sdy.sharding, or a
-// sdy.sharding_constraint for temporaries, i.e. results not returned), kernel
-// arguments (inputs, all replicated), and kernel results (outputs, the
-// sharding of the value returned). It is done in a declarative way: operand
-// shardings are not annotated, and the reshards they need are left to
-// Shardy/XLA.
-KernelIOShardings annotatePlan(func::FuncOp kernel, const ShardingPlan &plan,
-                               llvm::StringRef meshName);
-
-class ShardingTuner {
-public:
-  // Tune each kernel in series once, one graph per kernel.
-  // Returns the chosen strategy of every op, per kernel hash.
-  // Returned shardings reference meshAxes; its storage must outlive them.
-  llvm::DenseMap<size_t, ShardingPlan>
-  tune(MLIRContext &ctx, const llvm::DenseMap<size_t, func::FuncOp> &kernelsMap,
-       const llvm::SmallVector<size_t> &series,
-       llvm::ArrayRef<MeshAxis> meshAxes);
+// The sharding of one kernel, the same for all its launches.
+struct KernelPlan {
+  // Strategy of each op of the kernel body, in order (func.return excluded).
+  llvm::SmallVector<OpStrategy> ops;
+  // Sharding of each kernel argument, for both input and output: the layout
+  // of the arrays passed there, which every launch keeps.
+  TensorShardings args;
 };
+
+// The sharding plan for the whole kernel flow (the whole program).
+// The key looks like [hashcode_of_kernel, arg0_size, arg1_size, ...]
+// The key is also referred to as "FlowKey" in other places of this code base.
+using ProgramPlan = std::map<std::vector<uint64_t>, KernelPlan>;
+
+// Generate a kernel sharding plan where every op, argument and output replicated.
+KernelPlan getDefaultReplicatedPlan(func::FuncOp kernel);
+
+// Solve one ILP over the whole flow. A kernel argument (flow key, argument
+// index) has one layout L, kept by all launches: it is read in with L and
+// written back with L, and a kernel that needs another sharding reshards
+// inside, where it is counted. Arguments that receive the same array, in any
+// launch, share one L. Each kernel is weighted by how many times it runs.
+// Returned shardings reference meshAxes; its storage must outlive them.
+ProgramPlan tuneProgram(const KernelFlow &flow, MLIRContext &ctx,
+                        llvm::ArrayRef<MeshAxis> meshAxes);
+
+// Annotate the kernel with its plan: a sharding constraint on every op result,
+// and the layout of every argument on the argument and its result. Shardy/XLA
+// insert the reshards between them. Returns the argument shardings, the same
+// for inputs and outputs.
+KernelIOShardings annotatePlan(func::FuncOp kernel, const KernelPlan &plan,
+                               llvm::StringRef meshName);
 
 #endif

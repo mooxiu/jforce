@@ -407,14 +407,14 @@ mlir::ModuleOp JitManager::annotateDeviceMeshInfo(mlir::ModuleOp moduleOp) {
 KernelPlan JitManager::getKernelPlan(const FlowKey &flowKey,
                                      func::FuncOp kernelFunc) {
   if (!programPlan) {
-    return getReplicatedPlan(kernelFunc);
+    return getDefaultReplicatedPlan(kernelFunc);
   }
   auto it = programPlan->find(flowKey);
   if (it == programPlan->end()) {
     llvm::errs() << "[sharding] kernel [";
     llvm::interleaveComma(flowKey, llvm::errs());
     llvm::errs() << "] is not in the kernel flow, it runs replicated\n";
-    return getReplicatedPlan(kernelFunc);
+    return getDefaultReplicatedPlan(kernelFunc);
   }
   return it->second;
 }
