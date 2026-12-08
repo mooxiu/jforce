@@ -336,7 +336,7 @@ LogicalResult checkTuner(llvm::StringRef example, func::FuncOp function,
 
   Graph graph = buildGraph(function);
   auto ilpStart = Clock::now();
-  auto plan = graph.tune(axes);
+  auto plan = graph.tuneForTesting(axes);
   double ilpMs = elapsedMs(ilpStart);
   for (Operation *op : graph.opSet) {
     if (!plan.contains(op)) {

@@ -38,7 +38,7 @@ void printAssignment(llvm::StringRef example, size_t index, size_t total,
                      llvm::ArrayRef<OperationChoices> choices,
                      llvm::ArrayRef<size_t> assignment);
 mlir::LogicalResult checkStrategyGenerators(mlir::MLIRContext &ctx);
-// Graph::tune must reach the minimum cost over all strategy combinations.
+// Graph::tuneForTesting must reach the minimum cost over all strategy combinations.
 mlir::LogicalResult checkTuner(llvm::StringRef example,
                                mlir::func::FuncOp function,
                                llvm::ArrayRef<MeshAxis> axes);

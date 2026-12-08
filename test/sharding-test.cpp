@@ -49,7 +49,7 @@ int main(int argc, char **argv) {
   }
 
   if (checkTune) {
-    // Compare Graph::tune with exhaustive search on every example, or only on
+    // Compare Graph::tuneForTesting with exhaustive search on every example, or only on
     // the one named by --example=.
     MLIRContext ctx;
     llvm::SmallVector<MeshAxis> meshAxes{{"x", 0, 2}, {"y", 1, 2}};

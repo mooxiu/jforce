@@ -13,7 +13,7 @@ cmake --build build --target test-sharding -j2
 ./build/test-sharding --check-tune --example=layers
 ```
 
-`--check-tune` runs `Graph::tune` (the ILP) on every example, or only on the
+`--check-tune` runs `Graph::tuneForTesting` (the ILP) on every example, or only on the
 one named by `--example=`. For each it prints the cost and time of the ILP, of
 exhaustive search and of pruned search, then the strategy the ILP chose for
 every op. It fails if the ILP cost differs from the exhaustive minimum under the
