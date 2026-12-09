@@ -595,10 +595,13 @@ void JitManager::prepareInputBuffers(
     if (same) {
       continue;
     }
+    // if the shard slice we want is not the one in the device buffer cache, we need to write the dirty back to the host and invalidate the buffer!
     size_t cachedBytes = (*cached)[0].elementSize;
     for (int64_t dimSize : (*cached)[0].fullShape) {
       cachedBytes *= dimSize;
     }
+    // TODO: we can actually check if the device buffer is dirty, else we can directly invalidate it.
+    // ignore if we have better way to do this.
     deviceManager.moveDataToHostBuffer(arg.data, cachedBytes);
     deviceManager.invalidateDeviceBuffers(arg.data, cachedBytes);
   }
