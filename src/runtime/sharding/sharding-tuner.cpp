@@ -23,60 +23,92 @@
 #include <utility>
 #include <vector>
 
-// Generate strategies for an ordinary 2D matmul A[M,K] x B[K,N].
-// Consider the device mesh to be m-dimensional, then the sharding space for
-// this operator is 3^m.
-// - 3: there are 3 unique dimension in Matmul inputs: M, K, N; and as we know
-// it can be written as a 3 layer nested loop
-// - m: for each M, K, N, it can be sharded by one of the device dimension, and
-// we have to apply all of the device dimension (else there will be repeated
-// computation).
-llvm::SmallVector<OpStrategy>
-getMatmulStrategies(mlir::RankedTensorType lhsType,
-                    mlir::RankedTensorType rhsType,
-                    llvm::ArrayRef<MeshAxis> meshAxes) {
-  if (!lhsType || !rhsType || lhsType.getRank() != 2 ||
-      rhsType.getRank() != 2 || !lhsType.hasStaticShape() ||
-      !rhsType.hasStaticShape() ||
-      lhsType.getDimSize(1) != rhsType.getDimSize(0)) {
-    return {};
+// One loop of a dot_general written as a loop nest, and the dim it indexes in
+// each tensor; -1 if the tensor does not have it.
+// e.g. C[M,N] = A[M,K] x B[K,N]: M is {0, -1, 0}, N is {-1, 1, 1} and K is
+// {1, 0, -1}.
+struct DotLoop {
+  int64_t lhsDim;
+  int64_t rhsDim;
+  int64_t resultDim;
+};
+
+// The loops of a dot_general: the batching, the other lhs, the other rhs (the
+// result has its dims in this order) and then the contracting dims.
+static llvm::SmallVector<DotLoop>
+getDotLoops(int64_t lhsRank, int64_t rhsRank,
+            stablehlo::DotDimensionNumbersAttr dims) {
+  auto lhsBatch = dims.getLhsBatchingDimensions();
+  auto rhsBatch = dims.getRhsBatchingDimensions();
+  auto lhsContract = dims.getLhsContractingDimensions();
+  auto rhsContract = dims.getRhsContractingDimensions();
+
+  llvm::SmallVector<DotLoop> loops;
+  int64_t resultDim = 0;
+  for (auto [lhsDim, rhsDim] : llvm::zip_equal(lhsBatch, rhsBatch)) {
+    loops.push_back({lhsDim, rhsDim, resultDim++});
   }
+  for (int64_t dim = 0; dim < lhsRank; ++dim) {
+    if (!llvm::is_contained(lhsBatch, dim) &&
+        !llvm::is_contained(lhsContract, dim)) {
+      loops.push_back({dim, -1, resultDim++});
+    }
+  }
+  for (int64_t dim = 0; dim < rhsRank; ++dim) {
+    if (!llvm::is_contained(rhsBatch, dim) &&
+        !llvm::is_contained(rhsContract, dim)) {
+      loops.push_back({-1, dim, resultDim++});
+    }
+  }
+  for (auto [lhsDim, rhsDim] : llvm::zip_equal(lhsContract, rhsContract)) {
+    loops.push_back({lhsDim, rhsDim, -1});
+  }
+  return loops;
+}
+
+// Strategies of a dot_general. Every mesh axis splits one of its loops, so no
+// computation is repeated: with d loops and k mesh axes there are d^k
+// strategies. Splitting a loop splits the dim it indexes in each tensor.
+// e.g. a matmul has 3 loops (M, N, K) and a matrix-vector product 2 (M, K).
+// Dimension sizes are assumed divisible by the axis sizes (padding later).
+llvm::SmallVector<OpStrategy>
+getDotStrategies(mlir::RankedTensorType lhsType,
+                 mlir::RankedTensorType rhsType,
+                 stablehlo::DotDimensionNumbersAttr dims,
+                 llvm::ArrayRef<MeshAxis> meshAxes) {
+  auto loops = getDotLoops(lhsType.getRank(), rhsType.getRank(), dims);
+  int64_t resultRank = llvm::count_if(
+      loops, [](const DotLoop &loop) { return loop.resultDim >= 0; });
 
   // Start with one unsharded strategy, then assign every mesh axis.
-  // Dimension sizes are assumed divisible by the axis sizes (padding later).
   OpStrategy initial;
-  initial.operands = {TensorSharding(2), TensorSharding(2)}; // A and B
-  initial.results = {TensorSharding(2)};                     // C
+  initial.operands = {TensorSharding(lhsType.getRank()),
+                      TensorSharding(rhsType.getRank())};
+  initial.results = {TensorSharding(resultRank)};
   llvm::SmallVector<OpStrategy> strategies{initial};
 
   for (const MeshAxis &axis : meshAxes) {
-    if (axis.size <= 0) {
-      return {};
-    }
     if (axis.size == 1) {
       continue;
     }
-
     llvm::SmallVector<OpStrategy> next;
-    for (const auto &strategy : strategies) {
-      auto splitM = strategy;
-      splitM.operands[0][0].push_back(axis); // A's M dimension
-      splitM.results[0][0].push_back(axis);  // C's M dimension
-      next.push_back(std::move(splitM));
-
-      auto splitN = strategy;
-      splitN.operands[1][1].push_back(axis); // B's N dimension
-      splitN.results[0][1].push_back(axis);  // C's N dimension
-      next.push_back(std::move(splitN));
-
-      auto splitK = strategy;
-      splitK.operands[0][1].push_back(axis); // A's K dimension
-      splitK.operands[1][0].push_back(axis); // B's K dimension
-      next.push_back(std::move(splitK));
+    for (const OpStrategy &strategy : strategies) {
+      for (const DotLoop &loop : loops) {
+        OpStrategy split = strategy;
+        if (loop.lhsDim >= 0) {
+          split.operands[0][loop.lhsDim].push_back(axis);
+        }
+        if (loop.rhsDim >= 0) {
+          split.operands[1][loop.rhsDim].push_back(axis);
+        }
+        if (loop.resultDim >= 0) {
+          split.results[0][loop.resultDim].push_back(axis);
+        }
+        next.push_back(std::move(split));
+      }
     }
     strategies = std::move(next);
   }
-
   return strategies;
 }
 
@@ -163,51 +195,18 @@ static double getBytes(Type type) {
          tensorType.getElementTypeBitWidth() / 8.0;
 }
 
-// A 2D matmul: two rank-2 operands, one contracting dim each, no batching.
-// The contracting dims can be any of the two, e.g. MATMUL(TRANSPOSE(A), B)
-// contracts dim 1 of both operands.
-static bool isMatmul(Operation *op) {
-  auto dot = llvm::dyn_cast<stablehlo::DotGeneralOp>(op);
-  if (!dot) {
-    return false;
-  }
-  auto lhsType = llvm::dyn_cast<RankedTensorType>(dot.getLhs().getType());
-  auto rhsType = llvm::dyn_cast<RankedTensorType>(dot.getRhs().getType());
+// True if the dot_general does enough computation that every mesh axis must
+// split it; any other one stays replicated. For now these are a matmul (two
+// matrices) and a matrix-vector product, over one contracting dim.
+// TODO: decide it by size: compare the computation time with the latency of a
+// collective, both from the profiling run.
+static bool isComputeHeavy(stablehlo::DotGeneralOp dot) {
+  int64_t lhsRank = dot.getLhs().getType().getRank();
+  int64_t rhsRank = dot.getRhs().getType().getRank();
   auto dims = dot.getDotDimensionNumbers();
-  return lhsType && rhsType && lhsType.getRank() == 2 &&
-         rhsType.getRank() == 2 && dims.getLhsBatchingDimensions().empty() &&
-         dims.getRhsBatchingDimensions().empty() &&
-         dims.getLhsContractingDimensions().size() == 1 &&
-         dims.getRhsContractingDimensions().size() == 1;
-}
-
-// Strategies of a 2D matmul with any contracting dims: generate them for the
-// equivalent A[M,K] x B[K,N], then swap back the dims of an operand stored as
-// A[K,M] or B[N,K]. The result is [M,N] either way.
-static llvm::SmallVector<OpStrategy>
-getDotStrategies(stablehlo::DotGeneralOp dot,
-                 llvm::ArrayRef<MeshAxis> meshAxes) {
-  auto dims = dot.getDotDimensionNumbers();
-  bool swapLhs = dims.getLhsContractingDimensions()[0] == 0; // A[K,M]
-  bool swapRhs = dims.getRhsContractingDimensions()[0] == 1; // B[N,K]
-  auto transposed = [](RankedTensorType type) {
-    return RankedTensorType::get({type.getDimSize(1), type.getDimSize(0)},
-                                 type.getElementType());
-  };
-  auto lhsType = llvm::cast<RankedTensorType>(dot.getLhs().getType());
-  auto rhsType = llvm::cast<RankedTensorType>(dot.getRhs().getType());
-  auto strategies = getMatmulStrategies(
-      swapLhs ? transposed(lhsType) : lhsType,
-      swapRhs ? transposed(rhsType) : rhsType, meshAxes);
-  for (auto &strategy : strategies) {
-    if (swapLhs) {
-      std::swap(strategy.operands[0][0], strategy.operands[0][1]);
-    }
-    if (swapRhs) {
-      std::swap(strategy.operands[1][0], strategy.operands[1][1]);
-    }
-  }
-  return strategies;
+  return dims.getLhsBatchingDimensions().empty() &&
+         dims.getLhsContractingDimensions().size() == 1 && lhsRank <= 2 &&
+         rhsRank <= 2 && lhsRank + rhsRank >= 3;
 }
 
 // Fallback for unsupported ops: every operand and result replicated.
@@ -226,14 +225,16 @@ static OpStrategy getReplicatedStrategy(Operation *op) {
   return strategy;
 }
 
-// TODO: currently only matmul and element-wise operation have strategies other than replication!
+// TODO: currently only matmul, matvec and element-wise operation have strategies other than replication!
 // Should add more into this.
 static llvm::SmallVector<OpStrategy>
 getOpStrategies(Operation *op, llvm::ArrayRef<MeshAxis> meshAxes) {
   llvm::SmallVector<OpStrategy> strategies;
-  if (isMatmul(op)) {
-    strategies =
-        getDotStrategies(llvm::cast<stablehlo::DotGeneralOp>(op), meshAxes);
+  // TODO: should we also deal with higher dimensional dot-general?
+  auto dot = llvm::dyn_cast<stablehlo::DotGeneralOp>(op);
+  if (dot && isComputeHeavy(dot)) {
+    strategies = getDotStrategies(dot.getLhs().getType(), dot.getRhs().getType(),
+                                  dot.getDotDimensionNumbers(), meshAxes);
   } else if (op->hasTrait<OpTrait::Elementwise>() &&
              op->getNumOperands() == 2) {
     strategies = getEleBinaryOpStrategies(
@@ -256,15 +257,16 @@ static double getCommCost(Operation *op,
   // TODO: this only considers the situation where one GPU can hold all the data.
   // For the situation where one GPU cannot hold all the data, consider Cannon's algorithm.
   auto getDotGeneralCost = [&](Operation *op) -> double {
-    if (!isMatmul(op) || strategy.operands.size() != 2) {
+    if (strategy.operands.size() != 2) {
       return 0;
     }
-    // Axes on A's K dimension
+    // Axes on the K dimensions of the left operand (the right one has the same)
     auto dims = llvm::cast<stablehlo::DotGeneralOp>(op).getDotDimensionNumbers();
-    int64_t lhsK = dims.getLhsContractingDimensions()[0];
     int64_t n = 1;
-    for (const auto &axis : strategy.operands[0][lhsK]) {
-      n *= axis.get().size;
+    for (int64_t lhsK : dims.getLhsContractingDimensions()) {
+      for (const auto &axis : strategy.operands[0][lhsK]) {
+        n *= axis.get().size;
+      }
     }
     if (n == 1) {
       return 0;
@@ -304,7 +306,7 @@ static double getCommCost(Operation *op,
     return 0;
   }
 
-  if (isMatmul(op)) {
+  if (llvm::isa<stablehlo::DotGeneralOp>(op)) {
     return getDotGeneralCost(op);
   }
   // Binary elementwise ops (the ones getOpStrategies shards): operands and
@@ -476,7 +478,7 @@ static bool isShardyMode() {
 // The naive sharding of every tensor, kernel arguments and op results alike:
 // the mesh taken as one dimension, dim 0 split over all devices; replicated
 // for a scalar or when the devices do not divide dim 0. Axes of size 1 split
-// nothing and are left out, as getMatmulStrategies does.
+// nothing and are left out, as getDotStrategies does.
 static TensorSharding getNaiveLayout(RankedTensorType type,
                                      llvm::ArrayRef<MeshAxis> meshAxes) {
   TensorSharding layout(type.getRank());

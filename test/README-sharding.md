@@ -36,6 +36,7 @@ For the default 2x2 mesh:
 | chain | matmul, multiply, add, subtract | 6,561 | 9 |
 | branch | matmul, multiply, add, subtract, add | 59,049 | 81 |
 | square | matmul, matmul | 81 | 81 |
+| matvec | matvec, matvec | 16 | 16 |
 | conflict | matmul, matmul, add | 729 | 81 |
 | layers | 10 matmuls, 10 add/multiply/subtract | 1.15e18 | not enumerated |
 
@@ -74,7 +75,7 @@ need changing: the runner reads operations and their operand relationships from
 the function's SSA graph.
 
 Examples currently contain one single-block `@main`, static ranked-tensor
-arguments, ordinary 2D matmul, and same-shaped add/multiply/subtract. Unsupported
+arguments, matmul, matvec, and same-shaped add/multiply/subtract. Unsupported
 operations report an error. Add their strategy generators before using them.
 
 Arguments take the layout requested by their first consumer; unused arguments

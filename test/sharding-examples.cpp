@@ -130,6 +130,34 @@ OwningOpRef<ModuleOp> createSquare(MLIRContext &ctx,
   return module;
 }
 
+OwningOpRef<ModuleOp> createMatvec(MLIRContext &ctx,
+                                   llvm::ArrayRef<MeshAxis> axes) {
+  auto module = createModule(ctx, axes);
+  OpBuilder builder(&ctx);
+  auto a = RankedTensorType::get({8, 16}, builder.getF64Type());
+  auto x = RankedTensorType::get({16}, builder.getF64Type());
+  auto t = RankedTensorType::get({8}, builder.getF64Type());
+  auto function = addFunction(builder, module.get(), {a, x}, {x});
+
+  // t[8] = A[8,16] x[16]; y[16] = t[8] A[8,16]. Splitting the first product
+  // without communication splits t, which the second one has to sum over or
+  // gather.
+  auto addDot = [&](Value lhs, Value rhs, int64_t lhsK, int64_t rhsK,
+                    RankedTensorType result) -> Value {
+    auto dims = stablehlo::DotDimensionNumbersAttr::get(&ctx, {}, {}, {lhsK},
+                                                        {rhsK});
+    return stablehlo::DotGeneralOp::create(builder, builder.getUnknownLoc(),
+                                           result, lhs, rhs, dims, ArrayAttr{},
+                                           stablehlo::DotAlgorithmAttr{})
+        .getResult();
+  };
+  Value product =
+      addDot(function.getArgument(0), function.getArgument(1), 1, 0, t);
+  Value y = addDot(product, function.getArgument(0), 0, 0, x);
+  func::ReturnOp::create(builder, builder.getUnknownLoc(), ValueRange{y});
+  return module;
+}
+
 OwningOpRef<ModuleOp> createConflict(MLIRContext &ctx,
                                      llvm::ArrayRef<MeshAxis> axes) {
   auto module = createModule(ctx, axes);
@@ -223,6 +251,7 @@ llvm::ArrayRef<Example> getExamples() {
        createBranch},
       {"square", "matmul whose result feeds both operands of a second matmul",
        createSquare},
+      {"matvec", "two matrix-vector products, A x and then t A", createMatvec},
       {"conflict", "add whose inputs come from two differently sharded matmuls",
        createConflict},
       {"layers", "three residual layers, 20 ops (too large to enumerate)",

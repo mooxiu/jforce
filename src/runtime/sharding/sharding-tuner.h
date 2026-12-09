@@ -3,6 +3,7 @@
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "runtime/sharding/sharding-types.h"
+#include "stablehlo/dialect/StablehloOps.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -19,11 +20,14 @@ struct KernelFlow; // sharding-profile.h
 // The solution of the ILP for one kernel: the strategy chosen for each op.
 using ShardingPlan = llvm::DenseMap<Operation *, OpStrategy>;
 
+// Strategies of any dot_general (matmul, matrix-vector product, ...), each
+// using every mesh axis.
 // Returned shardings reference meshAxes; its storage must outlive them.
 llvm::SmallVector<OpStrategy>
-getMatmulStrategies(mlir::RankedTensorType lhsType,
-                    mlir::RankedTensorType rhsType,
-                    llvm::ArrayRef<MeshAxis> meshAxes);
+getDotStrategies(mlir::RankedTensorType lhsType,
+                 mlir::RankedTensorType rhsType,
+                 mlir::stablehlo::DotDimensionNumbersAttr dims,
+                 llvm::ArrayRef<MeshAxis> meshAxes);
 
 // Same-shaped elementwise operands and result use the same sharding.
 // Returned shardings reference meshAxes; its storage must outlive them.

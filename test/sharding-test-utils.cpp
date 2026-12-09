@@ -116,16 +116,12 @@ LogicalResult collectChoices(func::FuncOp function,
       auto dims = dot.getDotDimensionNumbers();
       if (!dims.getLhsBatchingDimensions().empty() ||
           !dims.getRhsBatchingDimensions().empty() ||
-          dims.getLhsContractingDimensions().size() != 1 ||
-          dims.getRhsContractingDimensions().size() != 1 ||
-          dims.getLhsContractingDimensions()[0] != 1 ||
-          dims.getRhsContractingDimensions()[0] != 0) {
-        op->emitError("only ordinary 2D matmul strategies are supported");
+          dims.getLhsContractingDimensions().size() != 1) {
+        op->emitError("only matmul and matvec strategies are supported");
         return failure();
       }
-      strategies = getMatmulStrategies(
-          dyn_cast<RankedTensorType>(dot.getLhs().getType()),
-          dyn_cast<RankedTensorType>(dot.getRhs().getType()), axes);
+      strategies = getDotStrategies(dot.getLhs().getType(),
+                                    dot.getRhs().getType(), dims, axes);
     } else if (isElementwise(op)) {
       strategies = getEleBinaryOpStrategies(
           dyn_cast<RankedTensorType>(op->getOperand(0).getType()),
@@ -293,15 +289,19 @@ void printAssignment(llvm::StringRef example, size_t index, size_t total,
 }
 
 LogicalResult checkStrategyGenerators(MLIRContext &ctx) {
+  ctx.loadDialect<stablehlo::StablehloDialect>();
   llvm::SmallVector<MeshAxis> axes{{"x", 0, 2}, {"y", 1, 2}};
   auto a = RankedTensorType::get({8, 16}, Float64Type::get(&ctx));
   auto b = RankedTensorType::get({16, 8}, a.getElementType());
   auto scalar = RankedTensorType::get({}, a.getElementType());
   auto uneven = RankedTensorType::get({6, 4}, a.getElementType());
-  if (getMatmulStrategies(a, b, axes).size() != 9 ||
+  auto x = RankedTensorType::get({16}, a.getElementType());
+  auto dims = stablehlo::DotDimensionNumbersAttr::get(&ctx, {}, {}, {1}, {0});
+  if (getDotStrategies(a, b, dims, axes).size() != 9 ||
+      getDotStrategies(a, x, dims, axes).size() != 4 ||
       getEleBinaryOpStrategies(a, a, axes).size() != 9 ||
       getEleBinaryOpStrategies(scalar, scalar, axes).size() != 1 ||
-      getEleBinaryOpStrategies(uneven, uneven, axes).size() != 8 ||
+      getEleBinaryOpStrategies(uneven, uneven, axes).size() != 9 ||
       !getEleBinaryOpStrategies(a, b, axes).empty()) {
     llvm::errs() << "Strategy generator checks failed\n";
     return failure();
