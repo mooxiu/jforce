@@ -36,6 +36,7 @@ add_library(JitTransforms STATIC
   EnzymeJAX/AffineCFG.cpp
   EnzymeJAX/AffineToStableHLO.cpp
   EnzymeJAX/ArithRaising.cpp
+  EnzymeJAX/DotFormation.cpp
   EnzymeJAX/FoldSCFIfPass.cpp
   EnzymeJAX/EnzymeUtils.cpp
   EnzymeJAX/Utils.cpp

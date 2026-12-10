@@ -23,4 +23,5 @@ void xla_jit::registerAllJitPasses() {
   registerPolygeistMem2RegPass();
   registerFoldSCFIfPass();
   registerFoldRepeatConversionsPass();
+  registerDotFormationPass();
 }

@@ -30,6 +30,10 @@ struct AliasingPass :
       if (funcOp.getArgument(i).getType().isSignlessIntOrIndexOrFloat()) {
         continue;
       }
+      // Donate read-only arguments too: they are returned as is, and without
+      // the donation XLA copies them at every launch.
+      // Assumes no aliasing: PJRT rejects a launch that passes one buffer to
+      // two donated arguments, e.g. RIMP2_ENERGYIJ(..., B32(1,J), B32(1,J), ...).
       funcOp.setArgAttr(i, ALIASING_ATTRIBUTE, opBuilder.getI64IntegerAttr(i));
     }
     return;

@@ -9,10 +9,8 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Types.h"
-#include "nlohmann/json_fwd.hpp"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -21,60 +19,10 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-struct MeshAxis {
-  std::string name;
-  int ordinal;
-  int64_t size;
-
-  MeshAxis(std::string name_, int ordinal_, int64_t size_)
-      : name(name_), ordinal(ordinal_), size(size_) {};
-};
-
-// Each arg is a nested dimenisonal arrary.
-// ArgSharding[i] means how the i-th dimension of the arg sharded or replicaed.
-// Because an argument has a
-using DimSharding = std::vector<std::reference_wrapper<const MeshAxis>>;
-using ArgSharding = std::vector<DimSharding>;
-using ShardingDecision = std::vector<ArgSharding>;
-
-// Profile to be serialized or deserialized, inserted.
-// {
-//  "devMeshFingerprint": "...",
-//  "hwFingerprint": "...",
-//  "programExeTime": 123456,
-//  {
-///   "kernelFingerprint": 1234,
-//    "argShapes": [[1024, 64], [64], []],
-//    "argDTypes": ["f32", "f32", "i32"],
-//    "sd": "{{{axis-0,}{}}{{}}{}}",
-//    "kernelExeTime": 123456
-//  },
-//  {
-//    ...
-//  },,
-// }
-struct ShPGOKernelRecord {
-  size_t kernelFingerprint;
-  std::vector<std::vector<int64_t>> argShapes;
-  std::vector<DType> argDTypes;
-  ShardingDecision sd;
-  uint64_t kernelExeTime;
-};
-
-struct ShPGOProgramRecord {
-  std::string devMeshFingerprint;
-  std::string hwFingerprint;
-  std::vector<ShPGOKernelRecord> kernelRecords;
-};
-
-class Sharder;
-
-struct ShPGOProfile {
-  llvm::SmallVector<ShPGOProgramRecord> records;
-  ShPGOProfile() = default;
-  ShPGOProfile(nlohmann::json &&json, Sharder &sharder);
-};
+#include "runtime/sharding/sharding-profile.h"
+#include "runtime/sharding/sharding-tuner.h"
+#include "sharding/sharding-types.h"
+#include "sharding/sharder.h"
 
 struct L1JitMetas {
   llvm::DenseMap<uint32_t, bool> shapeArgInfoMap;
@@ -85,18 +33,26 @@ struct L2JitMetas {
   std::vector<mlir::Type> kernelFuncTypes;
   std::string kernelFuncStr;
 
-  ShardingDecision sd;
+  // inputs: how arguments are uploaded; outputs: how results come back.
+  KernelIOShardings ioShardings;
+
   // Finger print of the original JITCode, without size specialization.
   // Why: same code with different runtime size can be autotuned.
   size_t kernelFingerprint;
 
+  // This kernel in the kernel flow (see FlowKey), computed once here so that
+  // every launch can record it.
+  FlowKey flowKey;
+
   L2JitMetas() = delete;
   L2JitMetas(PJRT_LoadedExecutable *exe,
              std::vector<mlir::Type> kernelFuncTypes, std::string kernelFuncStr,
-             ShardingDecision sd, size_t kernelFingerprint)
+             KernelIOShardings ioShardings, size_t kernelFingerprint,
+             FlowKey flowKey)
       : exe(exe), kernelFuncTypes(std::move(kernelFuncTypes)),
-        kernelFuncStr(std::move(kernelFuncStr)), sd(std::move(sd)),
-        kernelFingerprint(kernelFingerprint) {};
+        kernelFuncStr(std::move(kernelFuncStr)),
+        ioShardings(std::move(ioShardings)),
+        kernelFingerprint(kernelFingerprint), flowKey(std::move(flowKey)) {};
 };
 
 class CacheManager {
@@ -127,8 +83,20 @@ public:
       std::function<void(PJRT_LoadedExecutable *)> destroyExecCallback);
 };
 
+// The shard one device holds: [start, end) on each dim of the full tensor.
+using ShardSlices = llvm::SmallVector<std::pair<size_t, size_t>>;
+
+// DeviceBufferSlot means a shard that owned by a device.
 struct DeviceBufferSlot {
   PJRT_Buffer *bufferPtr;
+  // Where this shard sits in the full (row-major) tensor, used by readback.
+  ShardSlices slices;
+  // The full shape of the complete tensor shape.
+  // For a tensor, it might be sharded into several different devices, this fullShape for all device buffer slot should be the same.
+  llvm::SmallVector<int64_t> fullShape;
+  // size in byte of those stored in this buffer.
+  // e.g., f64 -> 8
+  size_t elementSize = 0;
 };
 
 class DeviceBuffersCache {
@@ -141,7 +109,7 @@ public:
   std::optional<DeviceBufferSlot> getBuffer(void *dataSrc, int devIdx);
   DeviceBufferSlot tryInsertOrUpdate(const PJRT_Api *api, void *dataSrc,
                                      int devIdx, int devCount,
-                                     PJRT_Buffer *buffer);
+                                     DeviceBufferSlot slot);
   void deleteEntry(void *dataSrc, const PJRT_Api *api_);
 };
 
@@ -160,7 +128,8 @@ private:
   PJRT_Buffer *createBufferFromForgedTgtPointers(
       int deviceIdx, void *dataSrc, DType elementDType,
       llvm::ArrayRef<int64_t> subtensorDims,
-      llvm::ArrayRef<int64_t> byteStrides, uint32_t offsetInByte);
+      llvm::ArrayRef<int64_t> byteStrides, uint32_t offsetInByte,
+      llvm::ArrayRef<int64_t> fullShape, const ShardSlices &slices);
 
 public:
   DeviceManager(const PJRT_Api *api, PJRT_Client *client,
@@ -175,55 +144,11 @@ public:
       DType elementDType);
   void moveDataToHostBuffer(void *hostPtr, size_t size);
   void moveOutBuffersToDeviceBufferMap(int devIdx, void *argPtr, int argIdx,
-                                       PJRT_Buffer **const *outsBuffersList);
+                                       PJRT_Buffer **const *outsBuffersList,
+                                       llvm::ArrayRef<int64_t> fullShape,
+                                       const ShardSlices &slices,
+                                       size_t elementSize);
   PJRT_Buffer *createLiteralBuffer(int devIdx, const TensorDesc &inputArg);
-};
-
-class Sharder {
-  friend class JitManager;
-
-public:
-  Sharder(uint32_t deviceSize, std::string profilePath);
-  ~Sharder();
-  Sharder(const Sharder &) = delete;
-  Sharder &operator=(const Sharder &) = delete;
-
-  // heuristicShard accept a moduleOp, and return a sharding decision.
-  // The sharding decision is ideally made by using profilings.
-  ShardingDecision heuristicShard(mlir::ModuleOp moduleOp);
-  std::string toStr(const ShardingDecision &sd);
-  ShardingDecision toSD(const std::string &sdStr);
-  std::optional<std::reference_wrapper<const MeshAxis>>
-  getMeshAxis(const std::string &axisName);
-
-  // Return the id for uncommited profiling record
-  uint64_t getNextID();
-  // Return <ID, start time point>
-  std::pair<uint64_t, std::chrono::time_point<std::chrono::steady_clock>>
-  startRecordProfile(const ShardingDecision &sd, size_t kernelFingerprint,
-                     const KernelArgs &);
-  void endRecordProfile(
-      uint64_t ID,
-      const std::chrono::time_point<std::chrono::steady_clock> &&start);
-
-private:
-  uint32_t deviceCount;
-  std::string meshName;
-  llvm::SmallVector<uint32_t> deviceMesh;
-  llvm::SmallVector<MeshAxis> meshAxes;
-
-  std::atomic<std::uint64_t> nextId_{1};
-  uint64_t totalExecutionTime_; 
-  llvm::DenseMap<uint64_t, ShPGOKernelRecord> uncommitedRecords_;
-
-  // Profile parsed
-  ShPGOProfile profile;
-  std::string profilePath = "";
-  // prevent two threads change the same profile file concurrently
-  std::shared_mutex profileMtx;
-
-  void flushProfile();
-  void deserializeProfile();
 };
 
 class JitManager {
@@ -236,6 +161,16 @@ private:
   CacheManager cacheManager;
   DeviceManager deviceManager;
   Sharder sharder;
+
+  // Sharding phases, chosen by environment variables (see JitManager()).
+  // Profiling phase: records the kernel flow of this run.
+  std::optional<FlowRecorder> flowRecorder;
+  // Tuned phase: the plan for the flow of an earlier run.
+  std::optional<ProgramPlan> programPlan;
+
+  KernelPlan getKernelPlan(const FlowKey &flowKey,
+                           mlir::func::FuncOp kernelFunc);
+
   L2JitMetas *createL2JitMetas(const llvm::SmallVector<uint64_t, 128> &key,
                                mlir::func::FuncOp kernelFunc,
                                size_t kernelFingerprint);
@@ -243,18 +178,20 @@ private:
   preprocessModuleOp(void *JitCode, int64_t NumArgs, void **TgtArgs,
                      void **ArgPtrs, int64_t *ArgSizes, int64_t *ArgTypes);
   void destroyLoadedExecutable(PJRT_LoadedExecutable *exe);
-  mlir::ModuleOp annoateShardyInfo(mlir::ModuleOp moduleOp,
-                                   const ShardingDecision &sd);
+  // Add the device mesh to the module.
+  mlir::ModuleOp annotateDeviceMeshInfo(mlir::ModuleOp moduleOp);
   PJRT_LoadedExecutable *compilePJRTExecutable(const std::string &func_code);
   void prepareInputBuffers(const TensorDesc *args, const unsigned int count,
                            std::vector<std::vector<PJRT_Buffer *>> &inBuffers,
-                           const ShardingDecision &sd);
+                           const TensorShardings &sd);
   void executeOnMultiDevices(PJRT_LoadedExecutable *exe,
                              PJRT_Buffer ***argLists,
                              PJRT_Buffer **const *outLists,
                              const int in_args_count);
+  // outputShardings[i]: how output i is split, to record each device's shard.
   void manageOutBuffers(int inArgsCount, PJRT_Buffer **const *outsBuffersList,
-                        TensorDesc *inputArgs, TensorDesc *outputArgs);
+                        TensorDesc *inputArgs, TensorDesc *outputArgs,
+                        const TensorShardings &outputShardings);
 
 public:
   // Making JitManager a singleton
@@ -267,6 +204,10 @@ public:
   L2JitMetas *getOrCompileKernel(void *JitCode, int64_t NumArgs, void **TgtArgs,
                                  int64_t *ArgSizes, void **ArgPtrs,
                                  int64_t *ArgTypes);
+
+  // Profiling phase: add this launch to the flow. Does nothing otherwise.
+  void recordLaunch(const L2JitMetas *l2Cache, int64_t NumArgs,
+                    void **ArgPtrs, int64_t *ArgTypes);
 
   mlir::func::FuncOp lowerToStableHLO(mlir::ModuleOp moduleOp);
   bool invalidateCachedDeviceBuffers(void *forgedTgtPtr, size_t size);

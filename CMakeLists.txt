@@ -88,8 +88,8 @@ set(protobuf_INSTALL OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
   protobuf
   GIT_REPOSITORY https://github.com/protocolbuffers/protobuf.git
-  GIT_TAG v29.5
-  # GIT_TAG v30.2
+  # GIT_TAG v29.5
+  GIT_TAG v30.2
 )
 FetchContent_MakeAvailable(protobuf)
 
@@ -98,6 +98,20 @@ if(EXISTS "${protobuf_SOURCE_DIR}/cmake/protobuf-generate.cmake")
 else()
     message(WARNING "Could not find protobuf-generate.cmake via direct path")
 endif()
+
+# -------------------- ILP solver for sharding tuner --------------------
+set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+# Only the library is needed, not the highs executable or examples.
+set(BUILD_CXX_EXE OFF CACHE BOOL "" FORCE)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  highs
+  GIT_REPOSITORY https://github.com/ERGO-Code/HiGHS.git
+  GIT_TAG v1.15.1
+)
+FetchContent_MakeAvailable(highs)
+# HiGHS throws internally; override the global -fno-exceptions for it only.
+target_compile_options(highs PRIVATE -fexceptions)
 
 get_property(LLVM_LIBS GLOBAL PROPERTY LLVM_ALL_LIBS)
 get_property(MLIR_LIBS GLOBAL PROPERTY MLIR_ALL_LIBS)
@@ -109,13 +123,20 @@ add_subdirectory(src/tool)
 
 
 add_library(jit-code-executor SHARED 
+  src/runtime/tracker/tracker.cpp
+  src/runtime/tracker/tracker-codec.cpp
+
+  src/runtime/sharding/sharder.cpp
+  src/runtime/sharding/sharding-profile.cpp
+  src/runtime/sharding/sharding-tuner.cpp
+  src/runtime/sharding/sharding-codec.cpp
+  src/runtime/sharding/sharding-types.cpp
+
   src/runtime/jit-code-executor.cpp
   src/runtime/cache-manager.cpp
   src/runtime/device-manager.cpp
   src/runtime/jit-manager.cpp
   src/runtime/pipelines.cpp
-  src/runtime/sharder.cpp
-
 )
 
 # already public in transforms
@@ -133,6 +154,7 @@ target_link_libraries(jit-code-executor PRIVATE
 target_link_libraries(jit-code-executor PRIVATE
   -Wl,--start-group ${shardy_all_libs}  -Wl,--end-group
   nlohmann_json::nlohmann_json
+  highs::highs
 )
 
 # -DENABLE_PROFILING
@@ -149,3 +171,24 @@ if(JFORCE_INCLUDE_TESTS)
   enable_testing()
   add_subdirectory(test)
 endif()
+
+# tests that are not related to compiler transformation 
+add_executable(test-sharding
+  test/sharding-test.cpp
+  test/sharding-examples.cpp
+  test/sharding-test-utils.cpp
+)
+
+target_include_directories(test-sharding PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src
+  ${LLVM_INCLUDE_DIRS}
+  ${MLIR_INCLUDE_DIRS}
+)
+
+target_link_libraries(test-sharding PRIVATE
+  jit-code-executor
+  -Wl,--start-group ${shardy_all_libs} -Wl,--end-group
+  MLIRTransforms
+  MLIRIR
+)
+
