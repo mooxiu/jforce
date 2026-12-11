@@ -7,7 +7,7 @@
 #include "../support/profiler.h"
 #include "llvm/ADT/SmallVector.h"
 #include <cstdint>
-#include "Utils.h"
+#include "support/jit-attributes.h"
 
 using namespace mlir;
 

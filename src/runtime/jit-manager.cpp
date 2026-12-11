@@ -12,7 +12,6 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/OpenMP/OpenMPDialect.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
-#include "mlir/IR/Attributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/InitAllExtensions.h"
@@ -22,6 +21,7 @@
 #include "runtime/sharding/sharding-codec.h"
 #include "shardy/dialect/sdy/ir/dialect.h"
 #include "stablehlo/dialect/StablehloOps.h"
+#include "support/jit-attributes.h"
 #include "xla/pjrt/proto/compile_options.pb.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
@@ -37,10 +37,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-#define JIT_LITERAL_VAL_ATTR_NAME "jit.literal_val"
-#define JIT_ARGS_MAPPING_ATTR_NAME "jit.args_mapping"
-#define JIT_SHAPE_ARG_ATTR_NAME "jit.shape_arg"
 
 #ifdef ENABLE_XLA_DEBUG
 #define PRINT_PASS()                                                           \

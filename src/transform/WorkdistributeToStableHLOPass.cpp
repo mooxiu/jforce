@@ -1,5 +1,4 @@
-/// TODO: If I have time, I want to rewrite this.
-
+/// INFO: replaced by TranslatePass.cpp
 
 #include "flang/Optimizer/Dialect/FIROps.h"
 #include "flang/Optimizer/HLFIR/HLFIRDialect.h"
@@ -41,6 +40,7 @@
 #include "../support/profiler.h"
 #include "../support/utilities.h"
 #include "Utils.h"
+#include "support/jit-attributes.h"
 
 using namespace mlir;
 

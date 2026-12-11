@@ -24,7 +24,6 @@
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
-#include "mlir/Interfaces/InferIntRangeInterface.h"
 #include "mlir/Pass/Pass.h"
 #include "stablehlo/dialect/StablehloOps.h"
 #include "llvm/ADT/DenseMap.h"
@@ -32,22 +31,17 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Casting.h"
-#include "llvm/Support/Debug.h"
 #include "llvm/Support/ErrorHandling.h"
-#include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <utility>
+#include "support/jit-attributes.h"
 #include "support/profiler.h"
-#include "support/utilities.h"
 #include "transform/Utils.h"
 
 using namespace mlir;
-
-#define JIT_LITERAL_VAL_ATTR_NAME "jit.literal_val"
-#define JIT_SLICE_SHIFT_ATTR_NAME "jit.slice_shift"
 
 namespace {
 

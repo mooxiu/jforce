@@ -88,8 +88,8 @@ set(protobuf_INSTALL OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(
   protobuf
   GIT_REPOSITORY https://github.com/protocolbuffers/protobuf.git
-  # GIT_TAG v29.5
-  GIT_TAG v30.2
+  GIT_TAG v29.5
+  # GIT_TAG v30.2
 )
 FetchContent_MakeAvailable(protobuf)
 
@@ -123,9 +123,6 @@ add_subdirectory(src/tool)
 
 
 add_library(jit-code-executor SHARED 
-  src/runtime/tracker/tracker.cpp
-  src/runtime/tracker/tracker-codec.cpp
-
   src/runtime/sharding/sharder.cpp
   src/runtime/sharding/sharding-profile.cpp
   src/runtime/sharding/sharding-tuner.cpp
