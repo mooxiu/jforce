@@ -1,5 +1,4 @@
 #include "jit-manager.h"
-#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/AsmState.h"
 #include "mlir/Parser/Parser.h"
 #include "llvm/Support/raw_ostream.h"
