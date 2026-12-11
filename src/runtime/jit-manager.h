@@ -17,6 +17,7 @@
 #include <optional>
 #include <shared_mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 #include "runtime/sharding/sharding-profile.h"
@@ -25,16 +26,27 @@
 #include "sharding/sharder.h"
 
 struct L1JitMetas {
+  // Argument index -> whether it is a by-value shape argument, i.e. has both
+  // jit.shape_arg and jit.literal_val. Its value is folded into the kernel,
+  // so the value goes into the L2 key and the argument is trimmed from the
+  // compiled kernel, e.g. n in `do i = 1, n`.
   llvm::DenseMap<uint32_t, bool> shapeArgInfoMap;
 };
 
 struct L2JitMetas {
   PJRT_LoadedExecutable *exe;
+  // Types of the arguments of the compiled kernel, i.e. without the trimmed
+  // shape arguments.
   std::vector<mlir::Type> kernelFuncTypes;
   std::string kernelFuncStr;
 
+  // Of the arguments of the compiled kernel.
   // inputs: how arguments are uploaded; outputs: how results come back.
   KernelIOShardings ioShardings;
+
+  // The L1 metas of the same JitCode: which arguments are trimmed. Stays
+  // valid, the L1 map never moves or erases its entries.
+  const L1JitMetas *l1;
 
   // Finger print of the original JITCode, without size specialization.
   // Why: same code with different runtime size can be autotuned.
@@ -47,11 +59,11 @@ struct L2JitMetas {
   L2JitMetas() = delete;
   L2JitMetas(PJRT_LoadedExecutable *exe,
              std::vector<mlir::Type> kernelFuncTypes, std::string kernelFuncStr,
-             KernelIOShardings ioShardings, size_t kernelFingerprint,
-             FlowKey flowKey)
+             KernelIOShardings ioShardings, const L1JitMetas *l1,
+             size_t kernelFingerprint, FlowKey flowKey)
       : exe(exe), kernelFuncTypes(std::move(kernelFuncTypes)),
         kernelFuncStr(std::move(kernelFuncStr)),
-        ioShardings(std::move(ioShardings)),
+        ioShardings(std::move(ioShardings)), l1(l1),
         kernelFingerprint(kernelFingerprint), flowKey(std::move(flowKey)) {};
 };
 
@@ -59,7 +71,9 @@ class CacheManager {
 private:
   mlir::MLIRContext &context_;
   std::shared_mutex l1JitMetaRWMtx;
-  llvm::DenseMap<uintptr_t, L1JitMetas> l1JitMetasMap;
+  // std::unordered_map, not llvm::DenseMap: an L1JitMetas keeps its address
+  // when the map grows, so L2JitMetas::l1 stays valid.
+  std::unordered_map<uintptr_t, L1JitMetas> l1JitMetasMap;
   std::shared_mutex l2JitMetaRWMtx;
   llvm::DenseMap<llvm::SmallVector<uint64_t, 128>, L2JitMetas> l2JitMetasMap;
   std::shared_mutex moduleOpRWMtx;
@@ -71,8 +85,8 @@ public:
   // cached.
   mlir::ModuleOp getModuleOp(void *JitCode);
   L1JitMetas *tryGetL1JitMetas(void *JitCode);
-  void saveL1JitMetas(void *JitCode,
-                      llvm::DenseMap<uint32_t, bool> shapeArgInfoMap);
+  const L1JitMetas *
+  saveL1JitMetas(void *JitCode, llvm::DenseMap<uint32_t, bool> shapeArgInfoMap);
   llvm::SmallVector<uint64_t, 128>
   getL2JitMetasKey(int64_t NumArgs, void **TgtArgs, int64_t *ArgSizes,
                    void *JitCode,
@@ -173,7 +187,7 @@ private:
 
   L2JitMetas *createL2JitMetas(const llvm::SmallVector<uint64_t, 128> &key,
                                mlir::func::FuncOp kernelFunc,
-                               size_t kernelFingerprint);
+                               const L1JitMetas *l1, size_t kernelFingerprint);
   mlir::OwningOpRef<mlir::ModuleOp>
   preprocessModuleOp(void *JitCode, int64_t NumArgs, void **TgtArgs,
                      void **ArgPtrs, int64_t *ArgSizes, int64_t *ArgTypes);

@@ -24,6 +24,7 @@
 #include "stablehlo/dialect/StablehloOps.h"
 #include "support/jit-attributes.h"
 #include "xla/pjrt/proto/compile_options.pb.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -403,10 +404,62 @@ KernelPlan JitManager::getKernelPlan(const FlowKey &flowKey,
   return it->second;
 }
 
+// Erase the shape arguments (see L1JitMetas::shapeArgInfoMap) and their
+// results from the kernel: their value is folded in, so each would only cost
+// a PJRT buffer per device at every launch. Returns ioShardings of the kept
+// arguments. e.g. with shapeArgInfoMap {0: false, 1: true, 2: false}:
+//   main(%arg0: tensor<i32>, %arg1: tensor<i32>, %arg2: tensor<8xf64>)
+// becomes
+//   main(%arg0: tensor<i32>, %arg1: tensor<8xf64>)
+static KernelIOShardings
+trimShapeArgs(func::FuncOp kernelFunc,
+              const llvm::DenseMap<uint32_t, bool> &shapeArgInfoMap,
+              const KernelIOShardings &ioShardings) {
+  unsigned numArgs = kernelFunc.getNumArguments();
+  llvm::BitVector trimmed(numArgs);
+  KernelIOShardings keptShardings;
+  for (unsigned i = 0; i < numArgs; i++) {
+    if (!shapeArgInfoMap.at(i)) {
+      keptShardings.inputs.push_back(ioShardings.inputs[i]);
+      keptShardings.outputs.push_back(ioShardings.outputs[i]);
+      continue;
+    }
+    // PropagateConstantsPass replaced every read of it, unless a write in
+    // the kernel could not be followed.
+    if (!kernelFunc.getArgument(i).use_empty()) {
+      kernelFunc.emitError() << "shape argument " << i
+                             << " is still used, cannot trim it";
+      std::exit(EXIT_FAILURE);
+    }
+    trimmed.set(i);
+  }
+  if (trimmed.none()) {
+    return keptShardings;
+  }
+
+  auto ret =
+      llvm::cast<func::ReturnOp>(kernelFunc.getBody().front().getTerminator());
+  ret->eraseOperands(trimmed);
+  if (failed(kernelFunc.eraseArguments(trimmed)) ||
+      failed(kernelFunc.eraseResults(trimmed))) {
+    kernelFunc.emitError("cannot erase the shape arguments");
+    std::exit(EXIT_FAILURE);
+  }
+  // AliasingPass donated argument i to result i: renumber by the new index.
+  OpBuilder builder(kernelFunc.getContext());
+  for (unsigned i = 0; i < kernelFunc.getNumArguments(); i++) {
+    if (kernelFunc.getArgAttr(i, ALIASING_ATTRIBUTE)) {
+      kernelFunc.setArgAttr(i, ALIASING_ATTRIBUTE,
+                            builder.getI64IntegerAttr(i));
+    }
+  }
+  return keptShardings;
+}
+
 L2JitMetas *
 JitManager::createL2JitMetas(const llvm::SmallVector<uint64_t, 128> &key,
                              mlir::func::FuncOp kernelFunc,
-                             size_t kernelFingerprint) {
+                             const L1JitMetas *l1, size_t kernelFingerprint) {
   // The L2 key with the JitCode address (key[0]), which changes between runs,
   // replaced by the hash of the JitCode text.
   FlowKey flowKey(key.begin(), key.end());
@@ -422,13 +475,15 @@ JitManager::createL2JitMetas(const llvm::SmallVector<uint64_t, 128> &key,
   moduleOp = annotateDeviceMeshInfo(moduleOp);
   KernelIOShardings ioShardings =
       annotatePlan(kernelFunc, plan, sharder.meshName);
+  // After the flow and the plan, which index the arguments before trimming.
+  ioShardings = trimShapeArgs(kernelFunc, l1->shapeArgInfoMap, ioShardings);
   auto kernelFuncStr = getMLIROperationAsString(moduleOp);
   auto exec = this->compilePJRTExecutable(kernelFuncStr);
 
   auto funcTypes = kernelFunc.getFunctionType().getInputs();
   std::vector<mlir::Type> argTypesVec(funcTypes.begin(), funcTypes.end());
   L2JitMetas l2Cache(exec, std::move(argTypesVec), std::move(kernelFuncStr),
-                     std::move(ioShardings), kernelFingerprint,
+                     std::move(ioShardings), l1, kernelFingerprint,
                      std::move(flowKey));
   return cacheManager.insertL2CacheAndReturn(
       key, std::move(l2Cache),
@@ -474,7 +529,7 @@ L2JitMetas *JitManager::getOrCompileKernel(void *JitCode, int64_t NumArgs,
                                           ArgSizes, ArgTypes);
       auto kernelFunc = lowerToStableHLO(moduleRef.get());
       return createL2JitMetas(
-          l2CacheKey, kernelFunc,
+          l2CacheKey, kernelFunc, l1Cache,
           std::hash<std::string>{}(reinterpret_cast<char *>(JitCode)));
     }
   } else {
@@ -489,8 +544,9 @@ L2JitMetas *JitManager::getOrCompileKernel(void *JitCode, int64_t NumArgs,
     auto shapeInfoMap = getShapeArgInfoMap(kernelFunc);
     auto l2Key = cacheManager.getL2JitMetasKey(NumArgs, TgtArgs, ArgSizes,
                                                JitCode, shapeInfoMap);
-    cacheManager.saveL1JitMetas(JitCode, std::move(shapeInfoMap));
-    return createL2JitMetas(l2Key, kernelFunc, kernelFingerprint);
+    const L1JitMetas *l1 =
+        cacheManager.saveL1JitMetas(JitCode, std::move(shapeInfoMap));
+    return createL2JitMetas(l2Key, kernelFunc, l1, kernelFingerprint);
   }
 }
 

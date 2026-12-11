@@ -72,20 +72,19 @@ L1JitMetas *CacheManager::tryGetL1JitMetas(void *JitCode) {
   std::shared_lock<std::shared_mutex> rLock(this->l1JitMetaRWMtx);
   auto it = this->l1JitMetasMap.find(JitCodePtr);
   if (it != this->l1JitMetasMap.end()) {
-    return &(it->getSecond());
+    return &(it->second);
   }
   return nullptr;
 }
 
-void CacheManager::saveL1JitMetas(
+// Returns the entry of JitCode: the new one, or the one already there.
+const L1JitMetas *CacheManager::saveL1JitMetas(
     void *JitCode, llvm::DenseMap<uint32_t, bool> shapeArgInfoMap) {
   uintptr_t JitCodePtr = reinterpret_cast<uintptr_t>(JitCode);
   std::unique_lock<std::shared_mutex> wLock(this->l1JitMetaRWMtx);
-  if (!this->l1JitMetasMap.contains(JitCodePtr)) {
-    this->l1JitMetasMap.try_emplace(
-        JitCodePtr, L1JitMetas{.shapeArgInfoMap = std::move(shapeArgInfoMap)});
-  }
-  return;
+  auto insertedPair = this->l1JitMetasMap.try_emplace(
+      JitCodePtr, L1JitMetas{.shapeArgInfoMap = std::move(shapeArgInfoMap)});
+  return &(insertedPair.first->second);
 }
 
 L2JitMetas *
