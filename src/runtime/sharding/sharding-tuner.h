@@ -96,14 +96,12 @@ struct KernelPlan {
 };
 
 // The sharding plan for the whole kernel flow (the whole program).
-// The key looks like [hashcode_of_kernel, arg0_size, arg1_size, ...]
-// The key is also referred to as "FlowKey" in other places of this code base.
-using ProgramPlan = std::map<std::vector<uint64_t>, KernelPlan>;
+using ProgramPlan = std::map<KernelId, KernelPlan>;
 
 // Generate a kernel sharding plan where every op, argument and output replicated.
 KernelPlan getDefaultReplicatedPlan(func::FuncOp kernel);
 
-// Solve one ILP over the whole flow. A kernel argument (flow key, argument
+// Solve one ILP over the whole flow. A kernel argument (kernel id, argument
 // index) has one layout L, kept by all launches: it is read in with L and
 // written back with L, and a kernel that needs another sharding reshards
 // inside, where it is counted. Arguments that receive the same array, in any

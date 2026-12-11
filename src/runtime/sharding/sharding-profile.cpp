@@ -25,8 +25,8 @@ FlowRecorder::FlowRecorder(std::string flowFilePath)
 
 FlowRecorder::~FlowRecorder() {
   nlohmann::json kernels = nlohmann::json::array();
-  for (const auto &[kernelKey, stablehlo] : flow.kernels) {
-    kernels.push_back({{"key", kernelKey}, {"stablehlo", stablehlo}});
+  for (const auto &[kernelId, stablehlo] : flow.kernels) {
+    kernels.push_back({{"key", kernelId}, {"stablehlo", stablehlo}});
   }
   nlohmann::json launches = nlohmann::json::array();
   for (const KernelLaunch &launch : flow.launches) {
@@ -44,13 +44,13 @@ FlowRecorder::~FlowRecorder() {
   out << data.dump(2);
 }
 
-void FlowRecorder::addKernel(const FlowKey &kernelKey, func::FuncOp kernel) {
-  flow.kernels[kernelKey] = serializeFunction(kernel);
+void FlowRecorder::addKernel(const KernelId &kernelId, func::FuncOp kernel) {
+  flow.kernels[kernelId] = serializeFunction(kernel);
 }
 
-void FlowRecorder::addLaunch(const FlowKey &kernelKey, int64_t NumArgs,
+void FlowRecorder::addLaunch(const KernelId &kernelId, int64_t NumArgs,
                              void **ArgPtrs, int64_t *ArgTypes) {
-  KernelLaunch launch{kernelKey, {}};
+  KernelLaunch launch{kernelId, {}};
   for (int64_t i = 0; i < NumArgs; i++) {
     if (isLiteralTy(ArgTypes[i])) {
       launch.arrayIds.push_back(-1);
@@ -73,12 +73,12 @@ KernelFlow loadKernelFlow(const std::string &flowFilePath) {
 
   KernelFlow flow;
   for (const nlohmann::json &kernel : data.at("kernels")) {
-    flow.kernels[kernel.at("key").get<FlowKey>()] =
+    flow.kernels[kernel.at("key").get<KernelId>()] =
         kernel.at("stablehlo").get<std::string>();
   }
   for (const nlohmann::json &launch : data.at("launches")) {
     flow.launches.push_back(
-        KernelLaunch{launch.at("kernel").get<FlowKey>(),
+        KernelLaunch{launch.at("kernel").get<KernelId>(),
                      launch.at("arrays").get<std::vector<int64_t>>()});
   }
   return flow;

@@ -25,7 +25,16 @@
 #include "sharding/sharding-types.h"
 #include "sharding/sharder.h"
 
+// Everything about one JitCode, i.e. one OpenMP target region, whatever the
+// sizes it is launched with.
 struct L1JitMetas {
+  // The JitCode parsed once; every compile lowers a clone of it.
+  mlir::OwningOpRef<mlir::ModuleOp> module;
+
+  // Hash of the JitCode text: identifies the kernel across runs, where the
+  // JitCode address changes (see KernelId).
+  size_t kernelFingerprint;
+
   // Argument index -> whether it is a by-value shape argument, i.e. has both
   // jit.shape_arg and jit.literal_val. Its value is folded into the kernel,
   // so the value goes into the L2 key and the argument is trimmed from the
@@ -44,49 +53,37 @@ struct L2JitMetas {
   // inputs: how arguments are uploaded; outputs: how results come back.
   KernelIOShardings ioShardings;
 
-  // The L1 metas of the same JitCode: which arguments are trimmed. Stays
+  // The L1 metas of the same JitCode, e.g. which arguments are trimmed. Stays
   // valid, the L1 map never moves or erases its entries.
   const L1JitMetas *l1;
 
-  // Finger print of the original JITCode, without size specialization.
-  // Why: same code with different runtime size can be autotuned.
-  size_t kernelFingerprint;
-
-  // This kernel in the kernel flow (see FlowKey), computed once here so that
+  // This kernel in the kernel flow (see KernelId), computed once here so that
   // every launch can record it.
-  FlowKey flowKey;
+  KernelId kernelId;
 
   L2JitMetas() = delete;
   L2JitMetas(PJRT_LoadedExecutable *exe,
              std::vector<mlir::Type> kernelFuncTypes, std::string kernelFuncStr,
              KernelIOShardings ioShardings, const L1JitMetas *l1,
-             size_t kernelFingerprint, FlowKey flowKey)
+             KernelId kernelId)
       : exe(exe), kernelFuncTypes(std::move(kernelFuncTypes)),
         kernelFuncStr(std::move(kernelFuncStr)),
         ioShardings(std::move(ioShardings)), l1(l1),
-        kernelFingerprint(kernelFingerprint), flowKey(std::move(flowKey)) {};
+        kernelId(std::move(kernelId)) {};
 };
 
 class CacheManager {
 private:
-  mlir::MLIRContext &context_;
   std::shared_mutex l1JitMetaRWMtx;
   // std::unordered_map, not llvm::DenseMap: an L1JitMetas keeps its address
   // when the map grows, so L2JitMetas::l1 stays valid.
   std::unordered_map<uintptr_t, L1JitMetas> l1JitMetasMap;
   std::shared_mutex l2JitMetaRWMtx;
   llvm::DenseMap<llvm::SmallVector<uint64_t, 128>, L2JitMetas> l2JitMetasMap;
-  std::shared_mutex moduleOpRWMtx;
-  llvm::DenseMap<uintptr_t, mlir::OwningOpRef<mlir::ModuleOp>> moduleOpMap;
 
 public:
-  CacheManager(mlir::MLIRContext &context) : context_(context) {};
-  // Return the parsed moduleOp from JitCode, from second time will return the
-  // cached.
-  mlir::ModuleOp getModuleOp(void *JitCode);
   L1JitMetas *tryGetL1JitMetas(void *JitCode);
-  const L1JitMetas *
-  saveL1JitMetas(void *JitCode, llvm::DenseMap<uint32_t, bool> shapeArgInfoMap);
+  const L1JitMetas *saveL1JitMetas(void *JitCode, L1JitMetas l1);
   llvm::SmallVector<uint64_t, 128>
   getL2JitMetasKey(int64_t NumArgs, void **TgtArgs, int64_t *ArgSizes,
                    void *JitCode,
@@ -182,14 +179,14 @@ private:
   // Tuned phase: the plan for the flow of an earlier run.
   std::optional<ProgramPlan> programPlan;
 
-  KernelPlan getKernelPlan(const FlowKey &flowKey,
+  KernelPlan getKernelPlan(const KernelId &kernelId,
                            mlir::func::FuncOp kernelFunc);
 
   L2JitMetas *createL2JitMetas(const llvm::SmallVector<uint64_t, 128> &key,
                                mlir::func::FuncOp kernelFunc,
-                               const L1JitMetas *l1, size_t kernelFingerprint);
+                               const L1JitMetas *l1);
   mlir::OwningOpRef<mlir::ModuleOp>
-  preprocessModuleOp(void *JitCode, int64_t NumArgs, void **TgtArgs,
+  preprocessModuleOp(mlir::ModuleOp source, int64_t NumArgs, void **TgtArgs,
                      void **ArgPtrs, int64_t *ArgSizes, int64_t *ArgTypes);
   void destroyLoadedExecutable(PJRT_LoadedExecutable *exe);
   // Add the device mesh to the module.

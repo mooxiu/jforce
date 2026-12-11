@@ -25,6 +25,13 @@ using TensorSharding = std::vector<DimSharding>;
 // One sharding per operand, result, or kernel argument.
 using TensorShardings = std::vector<TensorSharding>;
 
+/// Identifies one shape-specialized kernel (one L2 cache entry) the same way in
+/// every run, so that a flow recorded in one run finds its kernels in another:
+/// the L2 cache key with the JitCode address, which changes between runs,
+/// replaced by the hash of the JitCode text (L1JitMetas::kernelFingerprint).
+///   [code hash, ArgSizes[0], (value of arg 0 if a shape arg), ArgSizes[1], ...]
+using KernelId = std::vector<uint64_t>;
+
 
 /// Sharding lattice: fewer axes is coarser, replicated {} is the top.
 ///   {x, y} < {x} < {}

@@ -2,6 +2,7 @@
 #define SHARDING_PROFILE_H
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "runtime/sharding/sharding-types.h"
 #include "llvm/ADT/DenseMap.h"
 #include <cstdint>
 #include <map>
@@ -40,23 +41,17 @@ using namespace mlir;
 ///     ]
 /// }
 /// ```
-/// In the above example, the key is "<jitcode hashcode>, [tensor size]*"
-
-/// A kernel is a shape-specialized kernel, one L2 cache entry. Its flow key is
-/// the L2 cache key with the JitCode address replaced by the hash of the
-/// JitCode text, so it is the same in every run:
-///   [code hash, ArgSizes[0], (value of arg 0 if a shape arg), ArgSizes[1], ...]
-using FlowKey = std::vector<uint64_t>;
+/// In the above example, "key" and "kernel" are KernelIds (sharding-types.h).
 
 struct KernelLaunch {
-  FlowKey kernel;
+  KernelId kernel;
   // Array id of each kernel argument; -1 for a by-value scalar.
   std::vector<int64_t> arrayIds;
 };
 
 struct KernelFlow {
-  // Flow key -> StableHLO of the kernel before sharding, as text.
-  std::map<FlowKey, std::string> kernels;
+  // Kernel id -> StableHLO of the kernel before sharding, as text.
+  std::map<KernelId, std::string> kernels;
   // Every launch, in order.
   std::vector<KernelLaunch> launches;
 };
@@ -70,8 +65,8 @@ public:
   FlowRecorder(const FlowRecorder &) = delete;
   FlowRecorder &operator=(const FlowRecorder &) = delete;
 
-  void addKernel(const FlowKey &kernelKey, func::FuncOp kernel);
-  void addLaunch(const FlowKey &kernelKey, int64_t NumArgs, void **ArgPtrs,
+  void addKernel(const KernelId &kernelId, func::FuncOp kernel);
+  void addLaunch(const KernelId &kernelId, int64_t NumArgs, void **ArgPtrs,
                  int64_t *ArgTypes);
 
 private:
