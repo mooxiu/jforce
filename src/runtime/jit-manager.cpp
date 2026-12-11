@@ -12,6 +12,7 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/OpenMP/OpenMPDialect.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/InitAllExtensions.h"
@@ -152,7 +153,8 @@ JitManager::JitManager()
     flowRecorder.emplace(flowOut);
   }
   if (flowIn) {
-    programPlan = tuneProgram(loadKernelFlow(flowIn), context, sharder.meshAxes);
+    programPlan =
+        tuneProgram(loadKernelFlow(flowIn), context, sharder.meshAxes);
     for (const auto &[flowKey, plan] : *programPlan) {
       llvm::errs() << "[sharding] kernel [";
       llvm::interleaveComma(flowKey, llvm::errs());
@@ -355,20 +357,6 @@ JitManager::preprocessModuleOp(void *JitCode, int64_t NumArgs, void **TgtArgs,
     return;
   };
 
-  // Store pair of <arg index, is shape arg>
-  auto getShapeArgInfoMap =
-      [&](func::FuncOp funcOp) -> llvm::DenseMap<uint32_t, bool> {
-    llvm::DenseMap<uint32_t, bool> shapeArgInfoMap;
-    for (uint32_t i = 0; i < funcOp.getNumArguments(); i++) {
-      if (funcOp.getArgAttrOfType<UnitAttr>(i, JIT_SHAPE_ARG_ATTR_NAME)) {
-        shapeArgInfoMap[i] = true;
-      } else {
-        shapeArgInfoMap[i] = false;
-      }
-    }
-    return shapeArgInfoMap;
-  };
-
   mlir::OpBuilder builder(&this->context);
   // Use OweningOpRef so RAII can help to destroy the tree
   mlir::OwningOpRef<mlir::ModuleOp> moduleOpRef =
@@ -461,7 +449,8 @@ L2JitMetas *JitManager::getOrCompileKernel(void *JitCode, int64_t NumArgs,
       [&](func::FuncOp funcOp) -> llvm::DenseMap<uint32_t, bool> {
     llvm::DenseMap<uint32_t, bool> shapeArgInfoMap;
     for (uint32_t i = 0; i < funcOp.getNumArguments(); i++) {
-      if (funcOp.getArgAttrOfType<UnitAttr>(i, JIT_SHAPE_ARG_ATTR_NAME)) {
+      if (funcOp.getArgAttrOfType<UnitAttr>(i, JIT_SHAPE_ARG_ATTR_NAME) &&
+          funcOp.getArgAttrOfType<IntegerAttr>(i, JIT_LITERAL_VAL_ATTR_NAME)) {
         shapeArgInfoMap[i] = true;
       } else {
         shapeArgInfoMap[i] = false;
@@ -591,13 +580,14 @@ void JitManager::prepareInputBuffers(
     if (same) {
       continue;
     }
-    // if the shard slice we want is not the one in the device buffer cache, we need to write the dirty back to the host and invalidate the buffer!
+    // if the shard slice we want is not the one in the device buffer cache, we
+    // need to write the dirty back to the host and invalidate the buffer!
     size_t cachedBytes = (*cached)[0].elementSize;
     for (int64_t dimSize : (*cached)[0].fullShape) {
       cachedBytes *= dimSize;
     }
-    // TODO: we can actually check if the device buffer is dirty, else we can directly invalidate it.
-    // ignore if we have better way to do this.
+    // TODO: we can actually check if the device buffer is dirty, else we can
+    // directly invalidate it. ignore if we have better way to do this.
     deviceManager.moveDataToHostBuffer(arg.data, cachedBytes);
     deviceManager.invalidateDeviceBuffers(arg.data, cachedBytes);
   }
@@ -669,8 +659,7 @@ void JitManager::executeOnMultiDevices(PJRT_LoadedExecutable *exe,
 // TODO: this only works when using the TPU plugin, where all the memory
 void JitManager::manageOutBuffers(int inArgsCount,
                                   PJRT_Buffer **const *outsBuffersList,
-                                  TensorDesc *inputArgs,
-                                  TensorDesc *outputArgs,
+                                  TensorDesc *inputArgs, TensorDesc *outputArgs,
                                   const TensorShardings &outputShardings) {
 
   for (int devIdx = 0; devIdx < this->deviceManager.pjrtDevices_.size();
@@ -693,7 +682,7 @@ void JitManager::manageOutBuffers(int inArgsCount,
   }
 }
 
-void JitManager::launch(const L2JitMetas* l2Cache, KernelArgs *kernelArgs) {
+void JitManager::launch(const L2JitMetas *l2Cache, KernelArgs *kernelArgs) {
   DEBUG_PRINT("Enter launchKernelOnMultiDevices");
   // TODO: improve this when it becomes slow
   // InputBufs[deviceId][argIdx]
@@ -749,4 +738,3 @@ void JitManager::launch(const L2JitMetas* l2Cache, KernelArgs *kernelArgs) {
   DEBUG_PRINT("Finish manage out buffers");
   return;
 }
-

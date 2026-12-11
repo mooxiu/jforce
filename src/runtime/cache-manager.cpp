@@ -3,6 +3,7 @@
 #include "mlir/IR/AsmState.h"
 #include "mlir/Parser/Parser.h"
 #include "llvm/Support/raw_ostream.h"
+#include <cstdint>
 #include <functional>
 #include <utility>
 
@@ -56,7 +57,12 @@ llvm::SmallVector<uint64_t, 128> CacheManager::getL2JitMetasKey(
     key.push_back(ArgSizes[i]);
     assert(shapeArgInfoMap.contains(i));
     if (shapeArgInfoMap.at(i)) {
-      key.push_back(reinterpret_cast<uintptr_t>(TgtArgs[i]));
+      uint64_t val = reinterpret_cast<uintptr_t>(TgtArgs[i]);
+      // Need to mask the literal value else the same value might results in different 64-bit data, with high digits garbage => making that even the same literal value can be not matching.
+      if (ArgSizes[i] == 4) {
+        val &= 0xFFFFFFFFu;
+      }
+      key.push_back(val);
     }
   }
   return key;

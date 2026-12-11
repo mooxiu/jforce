@@ -1,19 +1,25 @@
 #ifndef JITATTRIBUTES_H
 #define JITATTRIBUTES_H
 
-/// index of slice of fortran can start from minus number, this information will
+/// Index of slice of fortran can start from minus number, this information will
 /// be carried across passes for shape specialization.
 #define JIT_SLICE_SHIFT_ATTR_NAME "jit.slice_shift"
 
+/// The specific value read from the literal pointer passed by OpenMP runtime.
 #define JIT_LITERAL_VAL_ATTR_NAME "jit.literal_val"
-
-#define JIT_ARGS_MAPPING_ATTR_NAME "jit.args_mapping"
-#pragma clang deprecated(JIT_ARGS_MAPPING_ATTR_NAME, "avoid use this")
 
 #define JIT_SHAPE_ARG_ATTR_NAME "jit.shape_arg"
 
+/// Used to mark which function is affine function and supposed to be raised by
+/// Enzyme's Passes.
 #define JIT_OUTLINE_AFFINE_FUNC_PREFIX "outlined_affinefor_"
 
+/// Mark argument as aliasing so XLA can reuse the buffer when modifying.
+/// XLA document only mentions the usage, the specific attribute is retrieved by
+/// reading the code, meaning it could be changed along XLA's version change.
 #define ALIASING_ATTRIBUTE "tf.aliasing_output"
+
+#define JIT_ARGS_MAPPING_ATTR_NAME "jit.args_mapping"
+#pragma clang deprecated(JIT_ARGS_MAPPING_ATTR_NAME, "avoid use this")
 
 #endif
