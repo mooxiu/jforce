@@ -10,6 +10,10 @@
 
 #define JIT_SHAPE_ARG_ATTR_NAME "jit.shape_arg"
 
+/// A by-value argument the kernel never reads: its only use is returning it as
+/// is (see MarkDeadArgsPass). The runtime erases it before compiling.
+#define JIT_DEAD_ARG_ATTR_NAME "jit.dead_arg"
+
 /// Used to mark which function is affine function and supposed to be raised by
 /// Enzyme's Passes.
 #define JIT_OUTLINE_AFFINE_FUNC_PREFIX "outlined_affinefor_"

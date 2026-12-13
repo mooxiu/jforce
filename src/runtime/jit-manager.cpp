@@ -405,45 +405,38 @@ KernelPlan JitManager::getKernelPlan(const KernelId &kernelId,
   return it->second;
 }
 
-// Erase the shape arguments (see L1JitMetas::shapeArgInfoMap) and their
-// results from the kernel: their value is folded in, so each would only cost
-// a PJRT buffer per device at every launch. Returns ioShardings of the kept
-// arguments. e.g. with shapeArgInfoMap {0: false, 1: true, 2: false}:
-//   main(%arg0: tensor<i32>, %arg1: tensor<i32>, %arg2: tensor<8xf64>)
-// becomes
-//   main(%arg0: tensor<i32>, %arg1: tensor<8xf64>)
-static KernelIOShardings
-trimShapeArgs(func::FuncOp kernelFunc,
-              const llvm::DenseMap<uint32_t, bool> &shapeArgInfoMap,
-              const KernelIOShardings &ioShardings) {
+/// 1. Figure out which arguments need to be trimmed (including shape arguments
+/// and dead args annotated in MarkDeadArgPass)
+/// 2. Trim the arguments
+/// 3. Return the trimmed arg bitvector.
+static llvm::BitVector
+trimArgs(func::FuncOp kernelFunc,
+         const llvm::DenseMap<uint32_t, bool> &shapeArgInfoMap,
+         KernelIOShardings &ioShardings) {
   unsigned numArgs = kernelFunc.getNumArguments();
+  auto ret =
+      llvm::cast<func::ReturnOp>(kernelFunc.getBody().front().getTerminator());
   llvm::BitVector trimmed(numArgs);
   KernelIOShardings keptShardings;
   for (unsigned i = 0; i < numArgs; i++) {
-    if (!shapeArgInfoMap.at(i)) {
-      keptShardings.inputs.push_back(ioShardings.inputs[i]);
-      keptShardings.outputs.push_back(ioShardings.outputs[i]);
+    BlockArgument arg = kernelFunc.getArgument(i);
+    bool isShape = shapeArgInfoMap.at(i);
+    if (isShape || kernelFunc.getArgAttr(i, JIT_DEAD_ARG_ATTR_NAME)) {
+      trimmed.set(i);
       continue;
     }
-    // PropagateConstantsPass replaced every read of it, unless a write in
-    // the kernel could not be followed.
-    if (!kernelFunc.getArgument(i).use_empty()) {
-      kernelFunc.emitError() << "shape argument " << i
-                             << " is still used, cannot trim it";
-      std::exit(EXIT_FAILURE);
-    }
-    trimmed.set(i);
+    keptShardings.inputs.push_back(ioShardings.inputs[i]);
+    keptShardings.outputs.push_back(ioShardings.outputs[i]);
   }
+  ioShardings = std::move(keptShardings);
   if (trimmed.none()) {
-    return keptShardings;
+    return trimmed;
   }
 
-  auto ret =
-      llvm::cast<func::ReturnOp>(kernelFunc.getBody().front().getTerminator());
   ret->eraseOperands(trimmed);
   if (failed(kernelFunc.eraseArguments(trimmed)) ||
       failed(kernelFunc.eraseResults(trimmed))) {
-    kernelFunc.emitError("cannot erase the shape arguments");
+    kernelFunc.emitError("cannot erase the trimmed arguments");
     std::exit(EXIT_FAILURE);
   }
   // AliasingPass donated argument i to result i: renumber by the new index.
@@ -454,7 +447,7 @@ trimShapeArgs(func::FuncOp kernelFunc,
                             builder.getI64IntegerAttr(i));
     }
   }
-  return keptShardings;
+  return trimmed;
 }
 
 L2JitMetas *
@@ -477,14 +470,16 @@ JitManager::createL2JitMetas(const llvm::SmallVector<uint64_t, 128> &key,
   KernelIOShardings ioShardings =
       annotatePlan(kernelFunc, plan, sharder.meshName);
   // After the flow and the plan, which index the arguments before trimming.
-  ioShardings = trimShapeArgs(kernelFunc, l1->shapeArgInfoMap, ioShardings);
+  llvm::BitVector trimmedArgs =
+      trimArgs(kernelFunc, l1->shapeArgInfoMap, ioShardings);
   auto kernelFuncStr = getMLIROperationAsString(moduleOp);
   auto exec = this->compilePJRTExecutable(kernelFuncStr);
 
   auto funcTypes = kernelFunc.getFunctionType().getInputs();
   std::vector<mlir::Type> argTypesVec(funcTypes.begin(), funcTypes.end());
   L2JitMetas l2Cache(exec, std::move(argTypesVec), std::move(kernelFuncStr),
-                     std::move(ioShardings), l1, std::move(kernelId));
+                     std::move(ioShardings), std::move(trimmedArgs),
+                     std::move(kernelId));
   return cacheManager.insertL2CacheAndReturn(
       key, std::move(l2Cache),
       [this](PJRT_LoadedExecutable *e) { this->destroyLoadedExecutable(e); });
@@ -542,8 +537,8 @@ L2JitMetas *JitManager::getOrCompileKernel(void *JitCode, int64_t NumArgs,
       std::exit(EXIT_FAILURE);
     }
 
-    auto moduleRef = preprocessModuleOp(module.get(), NumArgs, TgtArgs,
-                                        ArgPtrs, ArgSizes, ArgTypes);
+    auto moduleRef = preprocessModuleOp(module.get(), NumArgs, TgtArgs, ArgPtrs,
+                                        ArgSizes, ArgTypes);
     auto kernelFunc = lowerToStableHLO(moduleRef.get());
 
     auto shapeInfoMap = getShapeArgInfoMap(kernelFunc);

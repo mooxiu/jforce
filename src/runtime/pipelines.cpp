@@ -90,5 +90,7 @@ void createLowerToStableHLOPassPipeline(PassManager& pm, bool hasWorkdistribute)
   nestedPMPhase4.addPass(
       stablehlo::createStablehloAggressiveSimplificationPass());
   nestedPMPhase4.addPass(xla_jit::createAliasingPass());
+  // Last: marks the by-value arguments the final kernel does not read.
+  nestedPMPhase4.addPass(xla_jit::createMarkDeadArgsPass());
   // nestedPMPhase4.addPass(xla_jit::createTrimArgsPass());
 }

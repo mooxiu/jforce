@@ -4,6 +4,7 @@ void xla_jit::registerAllJitPasses() {
   registerCleanTempsPass();
   registerAnnotatePass();
   registerAliasingPass();
+  registerMarkDeadArgsPass();
   registerShapeInferPass();
   registerTrimArgsPass(); 
   registerWorkdistributeToStableHLOPass();   

@@ -63,8 +63,9 @@ static bool mayWrite(Operation *op, const llvm::SmallPtrSetImpl<Value> &slots) {
 }
 
 // Replace each load of the slots in block, in program order, with the value
-// last written there (cur). e.g. case 1 of tests/shape-arg-rewrite:
-//   fir.store %c3_i32 to %arg2      cur = 3
+// last written there (cur, the literal at entry). e.g. case 1 of
+// tests/shape-arg-rewrite, where k (%arg2) is 3:
+//                                   cur = 3
 //   %10 = fir.load %9#0             -> 3 (bound of loop 1)
 //   %13 = fir.do_loop ... { }       no write to k inside: cur stays 3
 //   %14 = fir.load %9#0             -> 3
@@ -129,8 +130,9 @@ static void materializeShapeArgs(func::FuncOp funcOp, OpBuilder &opBuilder) {
       opBuilder.setInsertionPointToStart(&funcOp.front());
       auto constOp = arith::ConstantIntOp::create(opBuilder, funcOp.getLoc(), pair.first, pair.second);
       auto blockArg = funcOp.getArgument(i);
-      fir::StoreOp::create(opBuilder, funcOp.getLoc(), constOp.getResult(), blockArg);
-      Value cur;
+      // The argument holds the literal at entry. No fir.store of it: the
+      // program does not write it there, and TranslatePass has no fir.store.
+      Value cur = constOp.getResult();
       forwardStores(funcOp.front(), getSlots(blockArg), cur);
     }
   }

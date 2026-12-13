@@ -9,6 +9,7 @@
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/IR/Types.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include <cstddef>
@@ -45,7 +46,7 @@ struct L1JitMetas {
 struct L2JitMetas {
   PJRT_LoadedExecutable *exe;
   // Types of the arguments of the compiled kernel, i.e. without the trimmed
-  // shape arguments.
+  // arguments.
   std::vector<mlir::Type> kernelFuncTypes;
   std::string kernelFuncStr;
 
@@ -53,9 +54,9 @@ struct L2JitMetas {
   // inputs: how arguments are uploaded; outputs: how results come back.
   KernelIOShardings ioShardings;
 
-  // The L1 metas of the same JitCode, e.g. which arguments are trimmed. Stays
-  // valid, the L1 map never moves or erases its entries.
-  const L1JitMetas *l1;
+  // By original argument index: the arguments erased from the compiled kernel
+  // (see trimArgs in jit-manager.cpp), which a launch does not pass.
+  llvm::BitVector trimmedArgs;
 
   // This kernel in the kernel flow (see KernelId), computed once here so that
   // every launch can record it.
@@ -64,11 +65,12 @@ struct L2JitMetas {
   L2JitMetas() = delete;
   L2JitMetas(PJRT_LoadedExecutable *exe,
              std::vector<mlir::Type> kernelFuncTypes, std::string kernelFuncStr,
-             KernelIOShardings ioShardings, const L1JitMetas *l1,
+             KernelIOShardings ioShardings, llvm::BitVector trimmedArgs,
              KernelId kernelId)
       : exe(exe), kernelFuncTypes(std::move(kernelFuncTypes)),
         kernelFuncStr(std::move(kernelFuncStr)),
-        ioShardings(std::move(ioShardings)), l1(l1),
+        ioShardings(std::move(ioShardings)),
+        trimmedArgs(std::move(trimmedArgs)),
         kernelId(std::move(kernelId)) {};
 };
 
@@ -76,7 +78,7 @@ class CacheManager {
 private:
   std::shared_mutex l1JitMetaRWMtx;
   // std::unordered_map, not llvm::DenseMap: an L1JitMetas keeps its address
-  // when the map grows, so L2JitMetas::l1 stays valid.
+  // when the map grows, so the pointer a compile holds stays valid.
   std::unordered_map<uintptr_t, L1JitMetas> l1JitMetasMap;
   std::shared_mutex l2JitMetaRWMtx;
   llvm::DenseMap<llvm::SmallVector<uint64_t, 128>, L2JitMetas> l2JitMetasMap;

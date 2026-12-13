@@ -9,6 +9,7 @@ namespace xla_jit {
   std::unique_ptr<mlir::Pass> createCleanTempsPass();
   std::unique_ptr<mlir::Pass> createAnnotatePass();
   std::unique_ptr<mlir::Pass> createAliasingPass(); 
+  std::unique_ptr<mlir::Pass> createMarkDeadArgsPass();
   std::unique_ptr<mlir::Pass> createShapeInferPass(); 
   [[deprecated("Avoid use this")]]
   std::unique_ptr<mlir::Pass> createTrimArgsPass(); 
@@ -42,6 +43,7 @@ namespace xla_jit {
   void registerCleanTempsPass();
   void registerAnnotatePass();
   void registerAliasingPass();
+  void registerMarkDeadArgsPass();
   void registerDotFormationPass();
   void registerShapeInferPass();
   [[deprecated("Avoid use this")]]
