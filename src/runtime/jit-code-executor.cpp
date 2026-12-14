@@ -19,25 +19,32 @@
 
 using namespace mlir;
 
+// Arguments of the compiled kernel: every argument but the trimmed ones, in
+// order. e.g. with trimmedArgs {1}, it passes TgtArgs[0] and TgtArgs[2], with
+// kernelFuncTypes[0] and kernelFuncTypes[1].
 llvm::SmallVector<TensorDesc>
-assembleXLAFuncArgs(ArrayRef<Type> kernelFuncTypes, int64_t argCount,
+assembleXLAFuncArgs(ArrayRef<Type> kernelFuncTypes,
+                    const llvm::BitVector &trimmedArgs, int64_t argCount,
                     int64_t *ArgTypes, void **TgtArgs) {
   llvm::SmallVector<TensorDesc> XLAFuncArgs;
-  XLAFuncArgs.resize(argCount);
 
   for (int i = 0; i < argCount; i++) {
-    auto thisTy = kernelFuncTypes[i];
+    if (trimmedArgs.test(i)) {
+      continue;
+    }
+    auto thisTy = kernelFuncTypes[XLAFuncArgs.size()];
     assert(llvm::isa<RankedTensorType>(thisTy) && "Suppose all args are ");
     auto rtType = llvm::dyn_cast<RankedTensorType>(thisTy);
 
-    XLAFuncArgs[i] = TensorDesc{
+    XLAFuncArgs.push_back(TensorDesc{
         .data = TgtArgs[i],
         .shape = rtType.getShape(),
         .rank = (int32_t)rtType.getRank(),
         .dtype = getDTypeFromRankedTensorType(rtType),
         .isLiteral = isLiteralTy(ArgTypes[i]),
-    };
+    });
   }
+  assert(XLAFuncArgs.size() == kernelFuncTypes.size());
   return XLAFuncArgs;
 }
 
@@ -129,12 +136,14 @@ int64_t __botw_jit_code(void *JitCode, int64_t NumArgs, void **TgtArgs,
   }
   assert(l2Cache);
   jm.recordLaunch(l2Cache, NumArgs, ArgPtrs, ArgTypes);
-  auto newArgs = assembleXLAFuncArgs(l2Cache->kernelFuncTypes, NumHostArgs,
-                                     ArgTypes, TgtArgs);
-  auto launchArgs = (struct KernelArgs){.inputArgCount = unsigned(NumArgs),
-                                        .inputArgs = newArgs.data(),
-                                        .outputArgCount = unsigned(NumArgs),
-                                        .outputArgs = newArgs.data()};
+  auto newArgs =
+      assembleXLAFuncArgs(l2Cache->kernelFuncTypes, l2Cache->trimmedArgs,
+                          NumHostArgs, ArgTypes, TgtArgs);
+  auto launchArgs =
+      (struct KernelArgs){.inputArgCount = unsigned(newArgs.size()),
+                          .inputArgs = newArgs.data(),
+                          .outputArgCount = unsigned(newArgs.size()),
+                          .outputArgs = newArgs.data()};
   JitManager::getInstance().launch(l2Cache, &launchArgs);
   return 0;
 }

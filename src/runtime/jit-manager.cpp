@@ -12,9 +12,11 @@
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/Dialect/OpenMP/OpenMPDialect.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/InitAllExtensions.h"
+#include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/WalkResult.h"
 #include "pipelines.h"
@@ -23,6 +25,7 @@
 #include "stablehlo/dialect/StablehloOps.h"
 #include "support/jit-attributes.h"
 #include "xla/pjrt/proto/compile_options.pb.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/FormatVariadic.h"
@@ -119,7 +122,7 @@ static TargetDeviceType getTargetDeviceFromEnv() {
 
 JitManager::JitManager()
     : pjrtApi(loadPjrtAPi()), pjrtClient(getPJRTClient(pjrtApi)),
-      targetDeviceTy(getTargetDeviceFromEnv()), cacheManager(context),
+      targetDeviceTy(getTargetDeviceFromEnv()),
       deviceManager(pjrtApi, pjrtClient, targetDeviceTy),
       sharder(deviceManager.pjrtDevices_.size()) {
   // Initialize context
@@ -152,10 +155,11 @@ JitManager::JitManager()
     flowRecorder.emplace(flowOut);
   }
   if (flowIn) {
-    programPlan = tuneProgram(loadKernelFlow(flowIn), context, sharder.meshAxes);
-    for (const auto &[flowKey, plan] : *programPlan) {
+    programPlan =
+        tuneProgram(loadKernelFlow(flowIn), context, sharder.meshAxes);
+    for (const auto &[kernelId, plan] : *programPlan) {
       llvm::errs() << "[sharding] kernel [";
-      llvm::interleaveComma(flowKey, llvm::errs());
+      llvm::interleaveComma(kernelId, llvm::errs());
       llvm::errs() << "] args: " << toStr(plan.args) << "\n";
     }
   }
@@ -312,11 +316,12 @@ mlir::func::FuncOp JitManager::lowerToStableHLO(mlir::ModuleOp moduleOp) {
   return kernelFunc;
 };
 
+// A clone of source with the launch's by-value arguments annotated.
 // Return OwningOpRef instead of a raw mlir::ModuleOp to keep the onwership
 mlir::OwningOpRef<mlir::ModuleOp>
-JitManager::preprocessModuleOp(void *JitCode, int64_t NumArgs, void **TgtArgs,
-                               void **ArgPtrs, int64_t *ArgSizes,
-                               int64_t *ArgTypes) {
+JitManager::preprocessModuleOp(mlir::ModuleOp source, int64_t NumArgs,
+                               void **TgtArgs, void **ArgPtrs,
+                               int64_t *ArgSizes, int64_t *ArgTypes) {
   struct jitArg {
     void *hostPtr;
     void *tgtPtr;
@@ -355,24 +360,9 @@ JitManager::preprocessModuleOp(void *JitCode, int64_t NumArgs, void **TgtArgs,
     return;
   };
 
-  // Store pair of <arg index, is shape arg>
-  auto getShapeArgInfoMap =
-      [&](func::FuncOp funcOp) -> llvm::DenseMap<uint32_t, bool> {
-    llvm::DenseMap<uint32_t, bool> shapeArgInfoMap;
-    for (uint32_t i = 0; i < funcOp.getNumArguments(); i++) {
-      if (funcOp.getArgAttrOfType<UnitAttr>(i, JIT_SHAPE_ARG_ATTR_NAME)) {
-        shapeArgInfoMap[i] = true;
-      } else {
-        shapeArgInfoMap[i] = false;
-      }
-    }
-    return shapeArgInfoMap;
-  };
-
   mlir::OpBuilder builder(&this->context);
   // Use OweningOpRef so RAII can help to destroy the tree
-  mlir::OwningOpRef<mlir::ModuleOp> moduleOpRef =
-      cacheManager.getModuleOp(JitCode);
+  mlir::OwningOpRef<mlir::ModuleOp> moduleOpRef = source.clone();
   auto kernel = moduleOpRef->lookupSymbol<func::FuncOp>("kernel");
   assert(kernel && "FuncOp with name kernel should exist!");
   auto jitArgs = packJitArg();
@@ -400,48 +390,96 @@ mlir::ModuleOp JitManager::annotateDeviceMeshInfo(mlir::ModuleOp moduleOp) {
 }
 
 // The plan a kernel is compiled with, by phase (see JitManager()).
-KernelPlan JitManager::getKernelPlan(const FlowKey &flowKey,
+KernelPlan JitManager::getKernelPlan(const KernelId &kernelId,
                                      func::FuncOp kernelFunc) {
   if (!programPlan) {
     return getDefaultReplicatedPlan(kernelFunc);
   }
-  auto it = programPlan->find(flowKey);
+  auto it = programPlan->find(kernelId);
   if (it == programPlan->end()) {
     llvm::errs() << "[sharding] kernel [";
-    llvm::interleaveComma(flowKey, llvm::errs());
+    llvm::interleaveComma(kernelId, llvm::errs());
     llvm::errs() << "] is not in the kernel flow, it runs replicated\n";
     return getDefaultReplicatedPlan(kernelFunc);
   }
   return it->second;
 }
 
+/// 1. Figure out which arguments need to be trimmed (including shape arguments
+/// and dead args annotated in MarkDeadArgPass)
+/// 2. Trim the arguments
+/// 3. Return the trimmed arg bitvector.
+static llvm::BitVector
+trimArgs(func::FuncOp kernelFunc,
+         const llvm::DenseMap<uint32_t, bool> &shapeArgInfoMap,
+         KernelIOShardings &ioShardings) {
+  unsigned numArgs = kernelFunc.getNumArguments();
+  auto ret =
+      llvm::cast<func::ReturnOp>(kernelFunc.getBody().front().getTerminator());
+  llvm::BitVector trimmed(numArgs);
+  KernelIOShardings keptShardings;
+  for (unsigned i = 0; i < numArgs; i++) {
+    BlockArgument arg = kernelFunc.getArgument(i);
+    bool isShape = shapeArgInfoMap.at(i);
+    if (isShape || kernelFunc.getArgAttr(i, JIT_DEAD_ARG_ATTR_NAME)) {
+      trimmed.set(i);
+      continue;
+    }
+    keptShardings.inputs.push_back(ioShardings.inputs[i]);
+    keptShardings.outputs.push_back(ioShardings.outputs[i]);
+  }
+  ioShardings = std::move(keptShardings);
+  if (trimmed.none()) {
+    return trimmed;
+  }
+
+  ret->eraseOperands(trimmed);
+  if (failed(kernelFunc.eraseArguments(trimmed)) ||
+      failed(kernelFunc.eraseResults(trimmed))) {
+    kernelFunc.emitError("cannot erase the trimmed arguments");
+    std::exit(EXIT_FAILURE);
+  }
+  // AliasingPass donated argument i to result i: renumber by the new index.
+  OpBuilder builder(kernelFunc.getContext());
+  for (unsigned i = 0; i < kernelFunc.getNumArguments(); i++) {
+    if (kernelFunc.getArgAttr(i, ALIASING_ATTRIBUTE)) {
+      kernelFunc.setArgAttr(i, ALIASING_ATTRIBUTE,
+                            builder.getI64IntegerAttr(i));
+    }
+  }
+  return trimmed;
+}
+
 L2JitMetas *
 JitManager::createL2JitMetas(const llvm::SmallVector<uint64_t, 128> &key,
                              mlir::func::FuncOp kernelFunc,
-                             size_t kernelFingerprint) {
+                             const L1JitMetas *l1) {
   // The L2 key with the JitCode address (key[0]), which changes between runs,
   // replaced by the hash of the JitCode text.
-  FlowKey flowKey(key.begin(), key.end());
-  flowKey[0] = kernelFingerprint;
+  KernelId kernelId(key.begin(), key.end());
+  kernelId[0] = l1->kernelFingerprint;
 
   // Recorded before annotatePlan: the flow keeps the StableHLO before sharding.
   if (flowRecorder) {
-    flowRecorder->addKernel(flowKey, kernelFunc);
+    flowRecorder->addKernel(kernelId, kernelFunc);
   }
-  KernelPlan plan = getKernelPlan(flowKey, kernelFunc);
+  KernelPlan plan = getKernelPlan(kernelId, kernelFunc);
 
   auto moduleOp = kernelFunc->getParentOfType<mlir::ModuleOp>();
   moduleOp = annotateDeviceMeshInfo(moduleOp);
   KernelIOShardings ioShardings =
       annotatePlan(kernelFunc, plan, sharder.meshName);
+  // After the flow and the plan, which index the arguments before trimming.
+  llvm::BitVector trimmedArgs =
+      trimArgs(kernelFunc, l1->shapeArgInfoMap, ioShardings);
   auto kernelFuncStr = getMLIROperationAsString(moduleOp);
   auto exec = this->compilePJRTExecutable(kernelFuncStr);
 
   auto funcTypes = kernelFunc.getFunctionType().getInputs();
   std::vector<mlir::Type> argTypesVec(funcTypes.begin(), funcTypes.end());
   L2JitMetas l2Cache(exec, std::move(argTypesVec), std::move(kernelFuncStr),
-                     std::move(ioShardings), kernelFingerprint,
-                     std::move(flowKey));
+                     std::move(ioShardings), std::move(trimmedArgs),
+                     std::move(kernelId));
   return cacheManager.insertL2CacheAndReturn(
       key, std::move(l2Cache),
       [this](PJRT_LoadedExecutable *e) { this->destroyLoadedExecutable(e); });
@@ -450,7 +488,7 @@ JitManager::createL2JitMetas(const llvm::SmallVector<uint64_t, 128> &key,
 void JitManager::recordLaunch(const L2JitMetas *l2Cache, int64_t NumArgs,
                               void **ArgPtrs, int64_t *ArgTypes) {
   if (flowRecorder) {
-    flowRecorder->addLaunch(l2Cache->flowKey, NumArgs, ArgPtrs, ArgTypes);
+    flowRecorder->addLaunch(l2Cache->kernelId, NumArgs, ArgPtrs, ArgTypes);
   }
 }
 
@@ -461,7 +499,8 @@ L2JitMetas *JitManager::getOrCompileKernel(void *JitCode, int64_t NumArgs,
       [&](func::FuncOp funcOp) -> llvm::DenseMap<uint32_t, bool> {
     llvm::DenseMap<uint32_t, bool> shapeArgInfoMap;
     for (uint32_t i = 0; i < funcOp.getNumArguments(); i++) {
-      if (funcOp.getArgAttrOfType<UnitAttr>(i, JIT_SHAPE_ARG_ATTR_NAME)) {
+      if (funcOp.getArgAttrOfType<UnitAttr>(i, JIT_SHAPE_ARG_ATTR_NAME) &&
+          funcOp.getArgAttrOfType<IntegerAttr>(i, JIT_LITERAL_VAL_ATTR_NAME)) {
         shapeArgInfoMap[i] = true;
       } else {
         shapeArgInfoMap[i] = false;
@@ -481,27 +520,36 @@ L2JitMetas *JitManager::getOrCompileKernel(void *JitCode, int64_t NumArgs,
     } else {
       // L1Cache hit, L2Cache does not hit
       //
-      auto moduleRef = preprocessModuleOp(JitCode, NumArgs, TgtArgs, ArgPtrs,
-                                          ArgSizes, ArgTypes);
+      auto moduleRef = preprocessModuleOp(l1Cache->module.get(), NumArgs,
+                                          TgtArgs, ArgPtrs, ArgSizes, ArgTypes);
       auto kernelFunc = lowerToStableHLO(moduleRef.get());
-      return createL2JitMetas(
-          l2CacheKey, kernelFunc,
-          std::hash<std::string>{}(reinterpret_cast<char *>(JitCode)));
+      return createL2JitMetas(l2CacheKey, kernelFunc, l1Cache);
     }
   } else {
-    // Neither L1Cache nor L2Cache hit.
-    std::size_t kernelFingerprint =
-        std::hash<std::string>{}(reinterpret_cast<char *>(JitCode));
+    // Neither L1Cache nor L2Cache hit: parse the JitCode, and save it with
+    // what the first lowering tells about the arguments.
+    char *JitCodeC = reinterpret_cast<char *>(JitCode);
+    mlir::ParserConfig parserConfig(&this->context);
+    mlir::OwningOpRef<mlir::ModuleOp> module =
+        mlir::parseSourceString<mlir::ModuleOp>(JitCodeC, parserConfig);
+    if (!module) {
+      llvm::errs() << "Module not extracted!\n";
+      std::exit(EXIT_FAILURE);
+    }
 
-    auto moduleRef = preprocessModuleOp(JitCode, NumArgs, TgtArgs, ArgPtrs,
+    auto moduleRef = preprocessModuleOp(module.get(), NumArgs, TgtArgs, ArgPtrs,
                                         ArgSizes, ArgTypes);
     auto kernelFunc = lowerToStableHLO(moduleRef.get());
 
     auto shapeInfoMap = getShapeArgInfoMap(kernelFunc);
     auto l2Key = cacheManager.getL2JitMetasKey(NumArgs, TgtArgs, ArgSizes,
                                                JitCode, shapeInfoMap);
-    cacheManager.saveL1JitMetas(JitCode, std::move(shapeInfoMap));
-    return createL2JitMetas(l2Key, kernelFunc, kernelFingerprint);
+    const L1JitMetas *l1 = cacheManager.saveL1JitMetas(
+        JitCode,
+        L1JitMetas{.module = std::move(module),
+                   .kernelFingerprint = std::hash<std::string>{}(JitCodeC),
+                   .shapeArgInfoMap = std::move(shapeInfoMap)});
+    return createL2JitMetas(l2Key, kernelFunc, l1);
   }
 }
 
@@ -591,13 +639,14 @@ void JitManager::prepareInputBuffers(
     if (same) {
       continue;
     }
-    // if the shard slice we want is not the one in the device buffer cache, we need to write the dirty back to the host and invalidate the buffer!
+    // if the shard slice we want is not the one in the device buffer cache, we
+    // need to write the dirty back to the host and invalidate the buffer!
     size_t cachedBytes = (*cached)[0].elementSize;
     for (int64_t dimSize : (*cached)[0].fullShape) {
       cachedBytes *= dimSize;
     }
-    // TODO: we can actually check if the device buffer is dirty, else we can directly invalidate it.
-    // ignore if we have better way to do this.
+    // TODO: we can actually check if the device buffer is dirty, else we can
+    // directly invalidate it. ignore if we have better way to do this.
     deviceManager.moveDataToHostBuffer(arg.data, cachedBytes);
     deviceManager.invalidateDeviceBuffers(arg.data, cachedBytes);
   }
@@ -669,8 +718,7 @@ void JitManager::executeOnMultiDevices(PJRT_LoadedExecutable *exe,
 // TODO: this only works when using the TPU plugin, where all the memory
 void JitManager::manageOutBuffers(int inArgsCount,
                                   PJRT_Buffer **const *outsBuffersList,
-                                  TensorDesc *inputArgs,
-                                  TensorDesc *outputArgs,
+                                  TensorDesc *inputArgs, TensorDesc *outputArgs,
                                   const TensorShardings &outputShardings) {
 
   for (int devIdx = 0; devIdx < this->deviceManager.pjrtDevices_.size();
@@ -693,7 +741,7 @@ void JitManager::manageOutBuffers(int inArgsCount,
   }
 }
 
-void JitManager::launch(const L2JitMetas* l2Cache, KernelArgs *kernelArgs) {
+void JitManager::launch(const L2JitMetas *l2Cache, KernelArgs *kernelArgs) {
   DEBUG_PRINT("Enter launchKernelOnMultiDevices");
   // TODO: improve this when it becomes slow
   // InputBufs[deviceId][argIdx]
@@ -749,4 +797,3 @@ void JitManager::launch(const L2JitMetas* l2Cache, KernelArgs *kernelArgs) {
   DEBUG_PRINT("Finish manage out buffers");
   return;
 }
-

@@ -664,7 +664,7 @@ static double getShardBytes(Type type, const TensorSharding &sharding) {
 static constexpr double kMemoryCostPerByte = 1e-3;
 
 // Kernel arguments that must share one layout.
-// A plan is per kernel, so a kernel argument (flow key, argument index) has
+// A plan is per kernel, so a kernel argument (kernel id, argument index) has
 // one layout for all its launches; an array on the device also has one. So
 // the arguments an array is passed to, and the arrays passed to an argument,
 // form one group with one layout.
@@ -672,9 +672,9 @@ static constexpr double kMemoryCostPerByte = 1e-3;
 // h0 and argument 2 of h1, so h0:0 and h1:2 are one group; a (h1:0) and
 // b (h1:1) are a group each.
 struct ArgGroups {
-  // Group of each argument of each kernel, by flow key; -1 for a by-value
+  // Group of each argument of each kernel, by kernel id; -1 for a by-value
   // scalar.
-  std::map<FlowKey, std::vector<int64_t>> ofKernel;
+  std::map<KernelId, std::vector<int64_t>> ofKernel;
   // Number of arrays in each group.
   std::vector<int64_t> arrayCounts;
 };
@@ -689,7 +689,7 @@ static ArgGroups groupArgs(const KernelFlow &flow) {
     return a;
   };
   // The first array passed to each argument.
-  std::map<std::pair<FlowKey, size_t>, int64_t> firstArray;
+  std::map<std::pair<KernelId, size_t>, int64_t> firstArray;
   for (const KernelLaunch &launch : flow.launches) {
     for (size_t argIdx = 0; argIdx < launch.arrayIds.size(); argIdx++) {
       int64_t arrayId = launch.arrayIds[argIdx];
@@ -887,22 +887,22 @@ ProgramPlan tuneProgram(const KernelFlow &flow, MLIRContext &ctx,
                         llvm::ArrayRef<MeshAxis> meshAxes) {
   // Parse serialized stablehlo kernel functions into `kernels`, for the purpose
   // of computing cost.
-  std::map<FlowKey, func::FuncOp> kernels;
+  std::map<KernelId, func::FuncOp> kernels;
   // Owns the parsed modules: each FuncOp in `kernels` lives in one of them.
   std::vector<OwningOpRef<ModuleOp>> modules;
-  for (const auto &[kernelKey, stablehlo] : flow.kernels) {
+  for (const auto &[kernelId, stablehlo] : flow.kernels) {
     OwningOpRef<ModuleOp> module =
         parseSourceString<ModuleOp>(stablehlo, ParserConfig(&ctx));
     if (!module) {
       llvm::errs() << "Cannot parse a kernel of the kernel flow\n";
       std::exit(EXIT_FAILURE);
     }
-    kernels[kernelKey] = module->lookupSymbol<func::FuncOp>("main");
+    kernels[kernelId] = module->lookupSymbol<func::FuncOp>("main");
     modules.push_back(std::move(module));
   }
 
   // How many times each kernel runs.
-  std::map<FlowKey, int64_t> counts;
+  std::map<KernelId, int64_t> counts;
   for (const KernelLaunch &launch : flow.launches) {
     func::FuncOp kernel = kernels.at(launch.kernel);
     if (launch.arrayIds.size() != kernel.getNumArguments()) {
@@ -918,14 +918,14 @@ ProgramPlan tuneProgram(const KernelFlow &flow, MLIRContext &ctx,
 
   // The type of each group, from the arguments in it.
   std::vector<RankedTensorType> groupTypes(groups.arrayCounts.size());
-  for (const auto &[kernelKey, argGroups] : groups.ofKernel) {
+  for (const auto &[kernelId, argGroups] : groups.ofKernel) {
     for (size_t argIdx = 0; argIdx < argGroups.size(); argIdx++) {
       int64_t group = argGroups[argIdx];
       if (group < 0) {
         continue;
       }
       auto type = llvm::cast<RankedTensorType>(
-          kernels.at(kernelKey).getArgument(argIdx).getType());
+          kernels.at(kernelId).getArgument(argIdx).getType());
       if (groupTypes[group] && groupTypes[group] != type) {
         llvm::errs() << "Arguments of two shapes share one layout, not "
                         "supported\n";
@@ -944,15 +944,15 @@ ProgramPlan tuneProgram(const KernelFlow &flow, MLIRContext &ctx,
     for (RankedTensorType type : groupTypes) {
       groupLayouts.push_back(getNaiveLayout(type, meshAxes));
     }
-    for (const auto &[kernelKey, count] : counts) {
-      func::FuncOp kernel = kernels.at(kernelKey);
+    for (const auto &[kernelId, count] : counts) {
+      func::FuncOp kernel = kernels.at(kernelId);
       KernelPlan kernelPlan;
       for (Operation &op : kernel.getBody().front().without_terminator()) {
         kernelPlan.ops.push_back(getNaiveStrategy(&op, meshAxes));
       }
       kernelPlan.args =
-          getArgShardings(kernel, groups.ofKernel.at(kernelKey), groupLayouts);
-      plan[kernelKey] = std::move(kernelPlan);
+          getArgShardings(kernel, groups.ofKernel.at(kernelId), groupLayouts);
+      plan[kernelId] = std::move(kernelPlan);
     }
     return plan;
   }
@@ -975,10 +975,10 @@ ProgramPlan tuneProgram(const KernelFlow &flow, MLIRContext &ctx,
   }
 
   // Op nodes and edges of every kernel.
-  std::map<FlowKey, KernelNodes> nodes;
-  for (const auto &[kernelKey, count] : counts) {
-    nodes[kernelKey] = addKernelToIlp(highs, kernels.at(kernelKey),
-                                      groups.ofKernel.at(kernelKey), count,
+  std::map<KernelId, KernelNodes> nodes;
+  for (const auto &[kernelId, count] : counts) {
+    nodes[kernelId] = addKernelToIlp(highs, kernels.at(kernelId),
+                                      groups.ofKernel.at(kernelId), count,
                                       layouts, groupCol, meshAxes);
   }
 
@@ -994,8 +994,8 @@ ProgramPlan tuneProgram(const KernelFlow &flow, MLIRContext &ctx,
     size_t chosen = getChosen(value, groupCol[group], layouts[group].size());
     groupLayouts.push_back(layouts[group][chosen]);
   }
-  for (const auto &[kernelKey, kernelNodes] : nodes) {
-    func::FuncOp kernel = kernels.at(kernelKey);
+  for (const auto &[kernelId, kernelNodes] : nodes) {
+    func::FuncOp kernel = kernels.at(kernelId);
     KernelPlan kernelPlan;
     for (Operation &op : kernel.getBody().front().without_terminator()) {
       const auto &strategies = kernelNodes.strategies.at(&op);
@@ -1004,8 +1004,8 @@ ProgramPlan tuneProgram(const KernelFlow &flow, MLIRContext &ctx,
       kernelPlan.ops.push_back(strategies[chosen]);
     }
     kernelPlan.args =
-        getArgShardings(kernel, groups.ofKernel.at(kernelKey), groupLayouts);
-    plan[kernelKey] = std::move(kernelPlan);
+        getArgShardings(kernel, groups.ofKernel.at(kernelId), groupLayouts);
+    plan[kernelId] = std::move(kernelPlan);
   }
   return plan;
 }

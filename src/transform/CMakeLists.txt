@@ -13,6 +13,7 @@ add_library(JitTransforms STATIC
   CleanTempsPass.cpp
   AnnotatePass.cpp
   AliasingPass.cpp
+  MarkDeadArgsPass.cpp
   ShapeInferPass.cpp
   TrimArgsPass.cpp
   WorkdistributeToStableHLOPass.cpp
