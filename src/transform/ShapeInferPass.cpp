@@ -26,6 +26,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_SHAPEINFERPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 
 static std::optional<int64_t> getConstInt(Value val) {
@@ -82,9 +87,7 @@ static llvm::SmallVector<int64_t> getConstArrayCtor(Value arrayCtor) {
 }
 
 struct ShapeInferPass
-    : public PassWrapper<ShapeInferPass, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(ShapeInferPass)
-
+    : public xla_jit::impl::ShapeInferPassBase<ShapeInferPass> {
   llvm::DenseMap<Value, llvm::SmallVector<int64_t>> sliceShiftMap;
 
   // Not a roboust transformation but works for now.
@@ -427,8 +430,6 @@ struct ShapeInferPass
     });
   }
 
-  StringRef getArgument() const override { return "jforce-shape-infer"; }
-
   void runOnOperation() override {
     PROFILE_SCOPE("shape infer", Phase::LOWERING_SHAPE_INFER);
     sliceShiftMap.clear();
@@ -441,14 +442,3 @@ struct ShapeInferPass
   }
 };
 } // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createShapeInferPass() {
-  return std::make_unique<ShapeInferPass>();
-}
-
-void registerShapeInferPass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createShapeInferPass(); });
-};
-} // namespace xla_jit

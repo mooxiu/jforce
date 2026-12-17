@@ -16,6 +16,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_PROPAGATECONSTANTSPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 
 // return a pair of <value, width>
@@ -139,14 +144,7 @@ static void materializeShapeArgs(func::FuncOp funcOp, OpBuilder &opBuilder) {
 }
 
 struct PropagateConstantsPass
-    : public mlir::PassWrapper<PropagateConstantsPass,
-                               mlir::OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PropagateConstantsPass)
-
-  StringRef getArgument() const override {
-    return "jforce-propagate-constants";
-  }
-
+    : public xla_jit::impl::PropagateConstantsPassBase<PropagateConstantsPass> {
   void runOnOperation() override {
     auto funcOp = getOperation();
     OpBuilder opBuilder(funcOp.getContext());
@@ -154,15 +152,3 @@ struct PropagateConstantsPass
   }
 };
 } // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createPropagateConstantsPass() {
-  return std::make_unique<PropagateConstantsPass>();
-}
-
-void registerPropagateConstantsPass() {
-  ::mlir::registerPass([]() -> std::unique_ptr<mlir::Pass> {
-    return createPropagateConstantsPass();
-  });
-};
-} // namespace xla_jit

@@ -14,6 +14,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_CLEANTEMPSPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 struct RedeclaredVars:  public OpRewritePattern<hlfir::DeclareOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -78,11 +83,7 @@ struct FoldAssignToTempVarsInLoop : public OpRewritePattern<hlfir::DeclareOp> {
 
 namespace {
 struct CleanTempsPass
-    : public PassWrapper<CleanTempsPass, mlir::OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CleanTempsPass)
-
-  StringRef getArgument() const override { return "jforce-clean-temps"; }
-
+    : public xla_jit::impl::CleanTempsPassBase<CleanTempsPass> {
   void runOnOperation() override {
     auto funcOp = getOperation();
     auto ctx = funcOp.getContext();
@@ -99,14 +100,3 @@ struct CleanTempsPass
   }
 };
 } // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createCleanTempsPass() {
-  return std::make_unique<CleanTempsPass>();
-}
-
-void registerCleanTempsPass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createCleanTempsPass(); });
-};
-} // namespace xla_jit

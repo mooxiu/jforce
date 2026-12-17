@@ -8,6 +8,12 @@ else()
   message(STATUS "Found ISL library: ${ISL_LIBRARY}")
 endif()
 
+set(LLVM_TARGET_DEFINITIONS Passes.td)
+mlir_tablegen(Passes.h.inc -gen-pass-decls -name=AllJit
+  EXTRA_INCLUDES ${MLIR_INCLUDE_DIRS}
+)
+add_public_tablegen_target(JitTransformsPassIncGen)
+
 add_library(JitTransforms STATIC 
   MemOpsFoldingPass.cpp
   CleanTempsPass.cpp
@@ -21,7 +27,6 @@ add_library(JitTransforms STATIC
   CleanFIRLoopPass.cpp
   OptimizingMemOpsPass.cpp
   CleanFIROpsPass.cpp
-  # SimplifyDoLoopPass.cpp
   OutlineAffinePass.cpp
   PropagateConstantsPass.cpp
   LoopSinkingPass.cpp
@@ -30,7 +35,6 @@ add_library(JitTransforms STATIC
   FoldRepeatConversionPass.cpp
   CmpToMINMAXPass.cpp
   Utils.cpp
-  Passes.cpp
 
   # INFO: some passes copied and adapted from Enzyme-JAX project
   EnzymeJAX/PolygeistMem2RegPass.cpp
@@ -43,9 +47,12 @@ add_library(JitTransforms STATIC
   EnzymeJAX/Utils.cpp
 )
 
+add_dependencies(JitTransforms JitTransformsPassIncGen)
+
 target_include_directories(JitTransforms
   PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_CURRENT_BINARY_DIR}/.. # Generated transform/Passes.h.inc
   PRIVATE
     ${ISL_INCLUDE_DIR}
 )

@@ -41,6 +41,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_OPTIMIZEMEMOPSPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 
 // TODO: this is not used for now, but for more aggressive optimization, 
@@ -708,17 +713,7 @@ struct HoistReadOpFromLoop : public OpRewritePattern<ReadOpTy> {
 };
 
 struct OptimizeMemOpsPass
-    : public mlir::PassWrapper<OptimizeMemOpsPass,
-                               mlir::OperationPass<mlir::func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(OptimizeMemOpsPass);
-
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<memref::MemRefDialect>();
-    return;
-  }
-
-  StringRef getArgument() const override { return "jforce-optimize-mem-ops"; }
-
+    : public xla_jit::impl::OptimizeMemOpsPassBase<OptimizeMemOpsPass> {
   void runOnOperation() override {
     auto funcOp = getOperation();
     MLIRContext *ctx = getOperation()->getContext();
@@ -737,14 +732,3 @@ struct OptimizeMemOpsPass
   }
 };
 }; // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createOptimizeMemOpsPass() {
-  return std::make_unique<OptimizeMemOpsPass>();
-}
-
-void registerOptimizeMemOpsPass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createOptimizeMemOpsPass(); });
-}
-} // namespace xla_jit

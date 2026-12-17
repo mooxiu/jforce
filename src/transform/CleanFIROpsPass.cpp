@@ -14,6 +14,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_CLEANFIROPSPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 
 struct ReplaceFIRNoReassoc: OpRewritePattern<fir::NoReassocOp> {
@@ -151,18 +156,7 @@ struct ReplaceFIRConvertOps : OpRewritePattern<fir::ConvertOp> {
   
 
 struct CleanFIROpsPass
-    : public mlir::PassWrapper<CleanFIROpsPass,
-                               mlir::OperationPass<mlir::func::FuncOp>> {
-
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CleanFIROpsPass)
-
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<memref::MemRefDialect>();
-    return;
-  }
-
-  StringRef getArgument() const override { return "jforce-clean-fir-op"; }
-
+    : public xla_jit::impl::CleanFIROpsPassBase<CleanFIROpsPass> {
   void runOnOperation() override {
     auto funcOp = getOperation();
     MLIRContext* ctx = getOperation()->getContext();
@@ -183,15 +177,3 @@ struct CleanFIROpsPass
   }
 };
 } // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createCleanFIROpsPass() {
-  return std::make_unique<CleanFIROpsPass>();
-}
-
-void registerCleanFIROpsPass() {
-  ::mlir::registerPass([]() -> std::unique_ptr<mlir::Pass> {
-    return createCleanFIROpsPass();
-  });
-};
-} // namespace xla_jit

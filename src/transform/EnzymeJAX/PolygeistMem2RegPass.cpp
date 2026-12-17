@@ -46,12 +46,10 @@ using namespace mlir::arith;
 // using namespace mlir::enzymexla;
 // using namespace mlir::enzyme;
 
-// namespace mlir {
-// namespace enzyme {
-// #define GEN_PASS_DEF_POLYGEISTMEM2REG
-// #include "src/enzyme_ad/jax/Passes/Passes.h.inc"
-// } // namespace enzyme
-// } // namespace mlir
+namespace xla_jit {
+#define GEN_PASS_DEF_POLYGEISTMEM2REGPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
 
 enum class Match { Exact, Maybe, None };
 
@@ -219,15 +217,9 @@ namespace {
 // than dealloc) remain.
 //
 
-struct PolygeistMem2Reg : PassWrapper<PolygeistMem2Reg, OperationPass<func::FuncOp>>{
-    // : public enzyme::impl::PolygeistMem2RegBase<PolygeistMem2Reg> {
-  // using PolygeistMem2RegBase::PolygeistMem2RegBase;
-  
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PolygeistMem2Reg)
-
+struct PolygeistMem2Reg
+    : public xla_jit::impl::PolygeistMem2RegPassBase<PolygeistMem2Reg> {
   void runOnOperation() override;
-
-  StringRef getArgument() const override { return "enzyme-mem2reg"; }
 
   // return if changed
   bool forwardStoreToLoad(
@@ -2103,15 +2095,3 @@ void PolygeistMem2Reg::runOnOperation() {
     }
   } while (changed);
 }
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createPolygeistMem2RegPass() {
-  return std::make_unique<PolygeistMem2Reg>();
-}
-
-void registerPolygeistMem2RegPass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createPolygeistMem2RegPass(); });
-};
-} // namespace xla_jit
-

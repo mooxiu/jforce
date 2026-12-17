@@ -10,6 +10,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_FOLDREPEATCONVERSIONSPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 struct RepeatConversionPattern : public OpRewritePattern<fir::ConvertOp> {
   using OpRewritePattern::OpRewritePattern;
@@ -40,11 +45,7 @@ struct RepeatConversionPattern : public OpRewritePattern<fir::ConvertOp> {
 
 
 struct FoldRepeatConversionsPass
-    : public PassWrapper<FoldRepeatConversionsPass, mlir::OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(FoldRepeatConversionsPass)
-
-  StringRef getArgument() const override { return "jforce-fold-conversion"; }
-
+    : public xla_jit::impl::FoldRepeatConversionsPassBase<FoldRepeatConversionsPass> {
   void runOnOperation() override {
     auto funcOp = getOperation();
     auto ctx = funcOp.getContext();
@@ -60,14 +61,3 @@ struct FoldRepeatConversionsPass
   }
 };
 } // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createFoldRepeatConversionsPass() {
-  return std::make_unique<FoldRepeatConversionsPass>();
-}
-
-void registerFoldRepeatConversionsPass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createFoldRepeatConversionsPass(); });
-};
-} // namespace xla_jit

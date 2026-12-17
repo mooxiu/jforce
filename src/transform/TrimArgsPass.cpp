@@ -11,6 +11,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_TRIMARGSPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 
 // FIXME: check the MLIR after transformation, the %arg0 does not match its literal_val, I think I forgot to change the attribute.
 //
@@ -34,10 +39,8 @@ using namespace mlir;
 // }
 
 namespace {
-struct TrimArgsPass:
-  mlir::PassWrapper<TrimArgsPass, mlir::OperationPass<mlir::func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(TrimArgsPass)
-
+struct TrimArgsPass
+    : public xla_jit::impl::TrimArgsPassBase<TrimArgsPass> {
   // Insert dictionary attr as an array attr {key1, val1, key2, val2...} for performance and easy parsing.
   void setArgsMapToFuncAttribute(
     OpBuilder opBuilder, 
@@ -55,11 +58,6 @@ struct TrimArgsPass:
     funcOp->setAttr(JIT_ARGS_MAPPING_ATTR_NAME, opBuilder.getArrayAttr(entries));
     return;
   }
-
-  StringRef getArgument() const override { 
-    return "jforce-trim-args"; 
-  }
-
 
   void runOnOperation() override {
     PROFILE_SCOPE("trim shape args", Phase::LOWERING_EXTRA);
@@ -194,13 +192,3 @@ struct TrimArgsPass:
 
 };
 } // namespace
-
-namespace xla_jit {
-  std::unique_ptr<mlir::Pass> createTrimArgsPass() {
-    return std::make_unique<TrimArgsPass>();
-  }
-
-  void registerTrimArgsPass() {
-    ::mlir::registerPass([]()->std::unique_ptr<mlir::Pass>{return createTrimArgsPass();});
-  };
-}

@@ -25,6 +25,12 @@
 #include <utility>
 
 using namespace mlir;
+
+namespace xla_jit {
+#define GEN_PASS_DEF_IFCONVERSIONPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 
 // TODO: need to do alias analysis to make this more strict
@@ -275,18 +281,7 @@ struct HoistIfInvariantArithOps: OpRewritePattern<IfTy> {
 
 
 struct IfConversionPass
-    : public mlir::PassWrapper<IfConversionPass,
-                               mlir::OperationPass<mlir::func::FuncOp>> {
-  
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(IfConversionPass);
-
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<hlfir::hlfirDialect, fir::FIROpsDialect>();
-    return;
-  }
-
-  StringRef getArgument() const override { return "jforce-if-conversion"; }
-
+    : public xla_jit::impl::IfConversionPassBase<IfConversionPass> {
   void runOnOperation() override {
     auto funcOp = getOperation();
     auto ctx = getOperation()->getContext();
@@ -308,14 +303,3 @@ struct IfConversionPass
   }
 };
 } // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createIfConversionPass() {
-  return std::make_unique<IfConversionPass>();
-}
-
-void registerIfConversionPass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createIfConversionPass(); });
-};
-} // namespace xla_jit

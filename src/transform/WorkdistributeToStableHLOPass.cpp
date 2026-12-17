@@ -44,6 +44,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_WORKDISTRIBUTETOSTABLEHLOPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 /// valueMap, argsTrackingMaps are 2 maps we'll keep updating when scanning
 /// - valueMap: tracking the each operand of FIR pointing to the value of each
@@ -1290,9 +1295,7 @@ static bool isStableHLOFunction(::mlir::StringRef functionName) {
 }
 
 struct WorkdistributeToStableHLOPass
-    : public PassWrapper<WorkdistributeToStableHLOPass, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(WorkdistributeToStableHLOPass)
-
+    : public xla_jit::impl::WorkdistributeToStableHLOPassBase<WorkdistributeToStableHLOPass> {
   llvm::DenseMap<Value, llvm::SmallVector<int64_t>> extractSliceShifts(func::FuncOp funcOp) {
     llvm::DenseMap<Value, llvm::SmallVector<int64_t>> sliceShiftMap;
     funcOp.walk([&](fir::ShapeShiftOp ssOp){
@@ -1304,15 +1307,6 @@ struct WorkdistributeToStableHLOPass
     });
     return sliceShiftMap;
   };
-
-  void getDependentDialects(mlir::DialectRegistry & registry) const override {
-    registry.insert<stablehlo::StablehloDialect>();
-    registry.insert<mlir::bufferization::BufferizationDialect>();
-  }
-
-  StringRef getArgument() const override { 
-    return "jforce-translate"; 
-  }
 
   void runOnOperation() override {
     PROFILE_SCOPE("workdistributeToStableHLO", Phase::LOWERING_TO_STABLEHLO);
@@ -1344,13 +1338,3 @@ struct WorkdistributeToStableHLOPass
   }
 };
 } // namespace
-
-namespace xla_jit {
-  std::unique_ptr<mlir::Pass> createWorkdistributeToStableHLOPass() {
-    return std::make_unique<WorkdistributeToStableHLOPass>();
-  }
-
-  void registerWorkdistributeToStableHLOPass() {
-    ::mlir::registerPass([]()->std::unique_ptr<mlir::Pass>{return createWorkdistributeToStableHLOPass();});
-  };
-}

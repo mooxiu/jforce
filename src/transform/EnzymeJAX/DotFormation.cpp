@@ -25,6 +25,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_DOTFORMATIONPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 
 // The body of `op` is a single stablehlo.add of its two block arguments.
@@ -259,11 +264,7 @@ private:
 };
 
 struct DotFormationPass
-    : public PassWrapper<DotFormationPass, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(DotFormationPass)
-
-  StringRef getArgument() const override { return "jforce-dot-formation"; }
-
+    : public xla_jit::impl::DotFormationPassBase<DotFormationPass> {
   void runOnOperation() override {
     RewritePatternSet patterns(&getContext());
     patterns.add<ReduceMulToDotGeneral, DotGeneralUnbatchBroadcast>(
@@ -274,14 +275,3 @@ struct DotFormationPass
   }
 };
 } // end anonymous namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createDotFormationPass() {
-  return std::make_unique<DotFormationPass>();
-}
-
-void registerDotFormationPass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createDotFormationPass(); });
-}
-} // namespace xla_jit

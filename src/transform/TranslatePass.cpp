@@ -43,6 +43,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_TRANSLATEPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 
 struct Triplet {
@@ -1104,9 +1109,7 @@ static void translateRegion(
 }
 
 struct TranslatePass
-    : public PassWrapper<TranslatePass, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(TranslatePass)
-
+    : public xla_jit::impl::TranslatePassBase<TranslatePass> {
   llvm::DenseMap<Value, llvm::SmallVector<int64_t>>
   extractSliceShifts(func::FuncOp funcOp) {
     llvm::DenseMap<Value, llvm::SmallVector<int64_t>> sliceShiftMap;
@@ -1127,12 +1130,6 @@ struct TranslatePass
           "stablehlo");
     });
   }
-
-  void getDependentDialects(mlir::DialectRegistry &registry) const override {
-    registry.insert<stablehlo::StablehloDialect>();
-  }
-
-  StringRef getArgument() const override { return "jforce-translatev2"; }
 
   void runOnOperation() override {
     PROFILE_SCOPE("Translate", Phase::LOWERING_TO_STABLEHLO);
@@ -1160,14 +1157,3 @@ struct TranslatePass
   }
 };
 } // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createTranslatePass() {
-  return std::make_unique<TranslatePass>();
-}
-
-void registerTranslatePass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createTranslatePass(); });
-};
-} // namespace xla_jit

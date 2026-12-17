@@ -42,6 +42,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_OUTLINEAFFINEPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 /// The objective of this pass is to move affine for loop or other blocks in a
 /// separate function, so the Enzyme-JAX's AffineToStableHLO pass can work.
 namespace {
@@ -343,22 +348,7 @@ struct AffineLoopsToOutline : public OpRewritePattern<LoopType> {
 };
 
 struct OutlineAffinePass
-    : public mlir::PassWrapper<OutlineAffinePass,
-                               mlir::OperationPass<mlir::ModuleOp>> {
-
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(OutlineAffinePass)
-
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<affine::AffineDialect>();
-    registry.insert<memref::MemRefDialect>();
-    registry.insert<func::FuncDialect>();
-    registry.insert<arith::ArithDialect>();
-    registry.insert<scf::SCFDialect>();
-    return;
-  }
-
-  StringRef getArgument() const override { return "jforce-outline-affine"; }
-
+    : public xla_jit::impl::OutlineAffinePassBase<OutlineAffinePass> {
   void runOnOperation() override {
     auto moduleOp = getOperation();
     MLIRContext *ctx = moduleOp->getContext();
@@ -388,15 +378,3 @@ struct OutlineAffinePass
   }
 };
 } // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createOutlineAffinePass() {
-  return std::make_unique<OutlineAffinePass>();
-}
-
-void registerOutlineAffinePass() {
-  ::mlir::registerPass([]() -> std::unique_ptr<mlir::Pass> {
-    return createOutlineAffinePass();
-  });
-};
-} // namespace xla_jit

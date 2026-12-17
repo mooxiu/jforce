@@ -49,6 +49,12 @@
 #include <memory>
 
 using namespace mlir;
+
+namespace xla_jit {
+#define GEN_PASS_DEF_LOOPSINKINGPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 
 // TODO: change this to also include affine::AffineParallelOp using template!
@@ -114,21 +120,7 @@ struct SinkToInnerLoop : OpRewritePattern<affine::AffineForOp> {
 };
 
 struct LoopSinkingPass
-    : public mlir::PassWrapper<LoopSinkingPass,
-                               mlir::OperationPass<mlir::func::FuncOp>> {
-
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(LoopSinkingPass)
-
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<affine::AffineDialect>();
-    registry.insert<memref::MemRefDialect>();
-    registry.insert<func::FuncDialect>();
-    registry.insert<arith::ArithDialect>();
-    return;
-  }
-
-  StringRef getArgument() const override { return "jforce-loop-sink"; }
-
+    : public xla_jit::impl::LoopSinkingPassBase<LoopSinkingPass> {
   void runOnOperation() override {
     auto ctx = getOperation()->getContext();
     RewritePatternSet patterns(ctx);
@@ -145,14 +137,3 @@ struct LoopSinkingPass
   }
 };
 } // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createLoopSinkingPass() {
-  return std::make_unique<LoopSinkingPass>();
-}
-
-void registerLoopSinkingPass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createLoopSinkingPass(); });
-};
-} // namespace xla_jit

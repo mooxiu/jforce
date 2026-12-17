@@ -16,6 +16,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_ANNOTATEPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 static void checkArgIsInt(Type type) {
   auto refType = llvm::dyn_cast<fir::ReferenceType>(type);
   assert(refType && "Argument type is supposed to be reference type!");
@@ -140,10 +145,7 @@ static void annotateArgs(func::FuncOp funcOp, OpBuilder &opBuilder,
 }
 
 struct AnnotatePass
-    : public PassWrapper<AnnotatePass, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(AnnotatePass)
-
-  StringRef getArgument() const override { return "jforce-annotate"; }
+    : public xla_jit::impl::AnnotatePassBase<AnnotatePass> {
   void runOnOperation() override {
     auto funcOp = getOperation();
     OpBuilder opBuilder(funcOp.getContext());
@@ -153,14 +155,3 @@ struct AnnotatePass
   }
 };
 } // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createAnnotatePass() {
-  return std::make_unique<AnnotatePass>();
-}
-
-void registerAnnotatePass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createAnnotatePass(); });
-};
-} // namespace xla_jit

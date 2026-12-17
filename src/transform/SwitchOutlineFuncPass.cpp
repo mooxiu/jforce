@@ -26,6 +26,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_REMERGEPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 
 static bool isNotOutlineFunc(::mlir::StringRef funcName) {
@@ -145,19 +150,7 @@ struct ReplaceOutlineFuncCall : public OpRewritePattern<func::FuncOp> {
 };
 
 struct SwitchOutlineFuncPass
-    : public mlir::PassWrapper<SwitchOutlineFuncPass, OperationPass<ModuleOp>> {
-
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SwitchOutlineFuncPass)
-
-  void getDependentDialects(mlir::DialectRegistry &registry) const override {
-    registry
-        .insert<bufferization::BufferizationDialect, memref::MemRefDialect>();
-  }
-
-  StringRef getArgument() const override {
-    return "jforce-switch-outline-function";
-  }
-
+    : public xla_jit::impl::RemergePassBase<SwitchOutlineFuncPass> {
   void runOnOperation() override {
     ModuleOp moduleOp = getOperation();
     auto ctx = moduleOp.getContext();
@@ -181,14 +174,3 @@ struct SwitchOutlineFuncPass
   }
 };
 }; // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createRemergePass() {
-  return std::make_unique<SwitchOutlineFuncPass>();
-}
-
-void registerRemergePass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createRemergePass(); });
-};
-} // namespace xla_jit

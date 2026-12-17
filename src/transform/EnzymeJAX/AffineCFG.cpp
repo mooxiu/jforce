@@ -41,6 +41,11 @@ using namespace mlir;
 using namespace mlir::arith;
 using namespace mlir::affine;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_AFFINECFGPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 bool isReadOnly(Operation *op) {
   // If the op has memory effects, try to characterize them to see if the op
   // is trivially dead here.
@@ -1378,11 +1383,8 @@ void fully2ComposeIntegerSetAndOperands(
 }
 
 namespace {
-struct AffineCFGPass : public PassWrapper<AffineCFGPass, OperationPass<ModuleOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(AffineCFGPass)
-
-  void getDependentDialects(mlir::DialectRegistry & registry) const override;
-  StringRef getArgument() const override;
+struct AffineCFGPass
+    : public xla_jit::impl::AffineCFGPassBase<AffineCFGPass> {
   void runOnOperation() override;
 };
 } // namespace
@@ -6513,14 +6515,6 @@ void populateAffineCFGPatterns(RewritePatternSet &rpl) {
   // rpl.add<SplitParallelInductions>(context, 1);
 }
 
-void AffineCFGPass::getDependentDialects(mlir::DialectRegistry & registry) const {
-  return registry.insert<affine::AffineDialect>(); 
-}
-
-StringRef AffineCFGPass::getArgument() const {
-  return "enzyme-affinecfg";
-}
-
 void AffineCFGPass::runOnOperation() {
   mlir::RewritePatternSet rpl(getOperation()->getContext());
   populateAffineCFGPatterns(rpl);
@@ -7340,14 +7334,3 @@ void populateAffineParallelizationPattern(MLIRContext &context,
   patterns.insert<AffineParallelizePattern>(/*parallelReductions=*/true,
                                             &context);
 }
-
-namespace xla_jit {
-  std::unique_ptr<mlir::Pass> createAffineCFGPass() {
-    return std::make_unique<AffineCFGPass>();
-  }   
-
-  void registerAffineCFGPass() {
-    ::mlir::registerPass([]()->std::unique_ptr<mlir::Pass>{return createAffineCFGPass();});
-  }
-}
-

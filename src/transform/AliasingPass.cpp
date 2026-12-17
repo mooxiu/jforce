@@ -7,16 +7,14 @@
 
 using namespace mlir; 
 
+namespace xla_jit {
+#define GEN_PASS_DEF_ALIASINGPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
-struct AliasingPass : 
-  public PassWrapper<AliasingPass, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(AliasingPass)
-
-  StringRef getArgument() const override { 
-    return "jforce-aliasing"; 
-  }
-
-
+struct AliasingPass
+    : public xla_jit::impl::AliasingPassBase<AliasingPass> {
   // Ref: https://openxla.org/xla/aliasing
   // XLA code: `xla/hlo/translate/mhlo_to_hlo/mlir_hlo_to_hlo.cc`,
   // function: `ConvertToHloModule::RunOnFunction`
@@ -40,13 +38,3 @@ struct AliasingPass :
 
 };
 } // namespace
-
-namespace xla_jit {
-  std::unique_ptr<mlir::Pass> createAliasingPass() {
-    return std::make_unique<AliasingPass>();
-  }
-
-  void registerAliasingPass() {
-    ::mlir::registerPass([]()->std::unique_ptr<mlir::Pass>{return createAliasingPass();});
-  };
-}

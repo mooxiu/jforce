@@ -18,6 +18,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_CLEANFIRLOOPPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 enum StoreOpType {
   FIR_STORE,
@@ -171,17 +176,7 @@ static void normalizeNegativeStep(OpBuilder& opBuilder, fir::DoLoopOp doLoop) {
 }
 
 struct CleanFIRLoopPass
-    : public PassWrapper<CleanFIRLoopPass, OperationPass<func::FuncOp>> {
-
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CleanFIRLoopPass)
-
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<arith::ArithDialect, memref::MemRefDialect>();
-    return;
-  }
-
-  StringRef getArgument() const override { return "jforce-clean-fir-loop"; }
-
+    : public xla_jit::impl::CleanFIRLoopPassBase<CleanFIRLoopPass> {
   void runOnOperation() override {
     auto funcOp = getOperation();
     OpBuilder opBuilder(funcOp.getContext());
@@ -201,14 +196,3 @@ struct CleanFIRLoopPass
   };
 };
 } // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createCleanFIRLoopPass() {
-  return std::make_unique<CleanFIRLoopPass>();
-}
-
-void registerCleanFIRLoopPass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createCleanFIRLoopPass(); });
-};
-} // namespace xla_jit

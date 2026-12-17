@@ -10,6 +10,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_RECOGNIZEMINMAXPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 struct SelectCmpFToMinMax : public OpRewritePattern<arith::SelectOp> {
   using OpRewritePattern<arith::SelectOp>::OpRewritePattern;
@@ -69,21 +74,7 @@ struct SelectCmpFToMinMax : public OpRewritePattern<arith::SelectOp> {
 };
 
 struct RecognizeMinMaxPass
-    : public mlir::PassWrapper<RecognizeMinMaxPass,
-                               mlir::OperationPass<mlir::func::FuncOp>> {
-
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(RecognizeMinMaxPass)
-
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<affine::AffineDialect>();
-    registry.insert<memref::MemRefDialect>();
-    registry.insert<func::FuncDialect>();
-    registry.insert<arith::ArithDialect>();
-    return;
-  }
-
-  StringRef getArgument() const override { return "jforce-loop-sink"; }
-
+    : public xla_jit::impl::RecognizeMinMaxPassBase<RecognizeMinMaxPass> {
   void runOnOperation() override {
     auto ctx = getOperation()->getContext();
     RewritePatternSet patterns(ctx);
@@ -100,15 +91,3 @@ struct RecognizeMinMaxPass
   }
 };
 };
-
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createRecognizeMinMaxPass() {
-  return std::make_unique<RecognizeMinMaxPass>();
-}
-
-void registerRecognizeMinMaxPass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createRecognizeMinMaxPass(); });
-};
-} // namespace xla_jit

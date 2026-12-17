@@ -24,21 +24,14 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_ARITHRAISINGPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 struct ArithRaisingPass
-    : public mlir::PassWrapper<ArithRaisingPass, mlir::OperationPass<mlir::func::FuncOp>> {
-
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(ArithRaisingPass)
-
-  void getDependentDialects(mlir::DialectRegistry & registry) const override {
-    return registry.insert<stablehlo::StablehloDialect>(); 
-  }
-
-  StringRef getArgument() const override {
-    return "enzyme-arith-raise";
-  }
-
-
+    : public xla_jit::impl::ArithRaisingPassBase<ArithRaisingPass> {
   void runOnOperation() override {
   auto op = getOperation();
 
@@ -614,15 +607,3 @@ struct ArithRaisingPass
   }
 };
 } // end anonymous namespace
-
-namespace xla_jit {
-  std::unique_ptr<mlir::Pass> createArithRaisingPass() {
-    return std::make_unique<ArithRaisingPass>();
-  }   
-
-  void registerArithRaisingPass() {
-    ::mlir::registerPass([]()->std::unique_ptr<mlir::Pass>{return createArithRaisingPass();});
-  }
-}
-
-

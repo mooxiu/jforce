@@ -31,6 +31,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_MEMOPSFOLDINGPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 
 // Mem2reg is supposed to cover alloca, but we need aliasing analysis here.
@@ -272,18 +277,7 @@ public:
 };
 
 struct MemOpsFoldingPass
-    : public mlir::PassWrapper<MemOpsFoldingPass,
-                               mlir::OperationPass<func::FuncOp>> {
-
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(MemOpsFoldingPass)
-
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<memref::MemRefDialect>();
-    return;
-  }
-
-  StringRef getArgument() const override { return "jforce-mem-ops-folding"; }
-
+    : public xla_jit::impl::MemOpsFoldingPassBase<MemOpsFoldingPass> {
   void runOnOperation() override {
     auto funcOp = getOperation();
     MLIRContext *ctx = getOperation()->getContext();
@@ -317,14 +311,3 @@ struct MemOpsFoldingPass
   }
 };
 }; // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createMemOpsFoldingPass() {
-  return std::make_unique<MemOpsFoldingPass>();
-}
-
-void registerMemOpsFoldingPass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createMemOpsFoldingPass(); });
-}
-} // namespace xla_jit

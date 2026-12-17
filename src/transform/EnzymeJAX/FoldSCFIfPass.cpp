@@ -32,6 +32,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_FOLDSCFIFPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 #define DEBUG_TYPE "fold-scf-if"
 
 static bool hasSingleStore(Block *block) {
@@ -298,13 +303,8 @@ static bool process(func::FuncOp f, OpBuilder &b) {
   return changed;
 }
 
-struct FoldSCFIfPass: mlir::PassWrapper<FoldSCFIfPass, OperationPass<func::FuncOp>> {
-  void getDependentDialects(DialectRegistry &registry) const override {
-    return;
-  }
-
-  StringRef getArgument() const override { return "enzyme-fold-scf-if"; }
-
+struct FoldSCFIfPass
+    : public xla_jit::impl::FoldSCFIfPassBase<FoldSCFIfPass> {
   void runOnOperation() override {
     auto funcOp = getOperation();
     auto ctx = getOperation()->getContext();
@@ -314,15 +314,3 @@ struct FoldSCFIfPass: mlir::PassWrapper<FoldSCFIfPass, OperationPass<func::FuncO
     return;
   }
 };
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createFoldSCFIfPass() {
-  return std::make_unique<FoldSCFIfPass>();
-}
-
-void registerFoldSCFIfPass() {
-  ::mlir::registerPass([]() -> std::unique_ptr<mlir::Pass> {
-    return createFoldSCFIfPass();
-  });
-};
-} // namespace xla_jit

@@ -16,6 +16,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "AffineUtils.h"
+#include "../Passes.h"
 // #include "src/enzyme_ad/jax/Passes/Passes.h"
 
 #include "mlir/Dialect/Affine/Analysis/AffineAnalysis.h"
@@ -65,6 +66,11 @@
 #define DEBUG_TYPE "raise-affine-to-stablehlo"
 
 using namespace mlir;
+
+namespace xla_jit {
+#define GEN_PASS_DEF_AFFINETOSTABLEHLORAISINGPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
 
 bool isXLACompatiblePrimitive(Type ty) {
   if (isa<FloatType>(ty))
@@ -3342,70 +3348,8 @@ struct PushReductionsDown : public OpRewritePattern<arith::AddFOp> {
 };
 
 struct AffineToStableHLORaisingPass
-    : public mlir::PassWrapper<AffineToStableHLORaisingPass, OperationPass<ModuleOp>> {
-
-
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(AffineToStableHLORaisingPass)
-
-    Option<bool> err_if_not_fully_raised{
-      *this,
-      "err_if_not_fully_raised",
-      llvm::cl::desc(
-          "Whether to throw a pass error if not fully raised"),
-      llvm::cl::init(true)};
-
-  Option<bool> enable_lockstep_for{
-      *this,
-      "enable_lockstep_for",
-      llvm::cl::desc(
-          "Whether to enable the lockstep for raising"),
-      llvm::cl::init(true)};
-
-  Option<bool> dump_failed_lockstep{
-      *this,
-      "dump_failed_lockstep",
-      llvm::cl::desc(
-          "Whether to dump failed lockstep"),
-      llvm::cl::init(false)};
-
-  Option<bool> strip_llvm_debuginfo{
-      *this,
-      "strip_llvm_debuginfo",
-      llvm::cl::desc(
-          "Whether to strip llvm debug info"),
-      llvm::cl::init(false)};
-
-  Option<bool> prefer_while_raising{
-      *this,
-      "prefer_while_raising",
-      llvm::cl::desc(
-          "Whether to prefer raising to while instead of unrolling"),
-      llvm::cl::init(true)};
-
-  AffineToStableHLORaisingPass() = default;
-
-  AffineToStableHLORaisingPass(const AffineToStableHLORaisingPass &other)
-      : mlir::PassWrapper<AffineToStableHLORaisingPass, OperationPass<ModuleOp>>(other) {}
-
-  AffineToStableHLORaisingPass(bool errIfNotFullyRaised, bool enableLockstep,
-                               bool dumpFailed, bool stripDebug, bool preferWhile) {
-    this->err_if_not_fully_raised = errIfNotFullyRaised;
-    this->enable_lockstep_for = enableLockstep;
-    this->dump_failed_lockstep = dumpFailed;
-    this->strip_llvm_debuginfo = stripDebug;
-    this->prefer_while_raising = preferWhile;
-  }
-  
-
-  void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<stablehlo::StablehloDialect, memref::MemRefDialect>();
-    return;
-  }
-
-
-  StringRef getArgument() const override {
-    return "enzyme-affine-to-stablehlo";
-  }
+    : public xla_jit::impl::AffineToStableHLORaisingPassBase<AffineToStableHLORaisingPass> {
+  using Base::Base;
 
   void runOnOperation() override {
     ParallelContext::Options options{enable_lockstep_for, dump_failed_lockstep,
@@ -3759,14 +3703,3 @@ struct AffineToStableHLORaisingPass
   }
 };
 } // namespace
-
-namespace xla_jit {
-  std::unique_ptr<mlir::Pass> createAffineToStableHLORaisingPass() {
-    return std::make_unique<AffineToStableHLORaisingPass>();
-  }   
-
-  void registerAffineToStableHLORaisingPass() {
-    ::mlir::registerPass([]()->std::unique_ptr<mlir::Pass>{return createAffineToStableHLORaisingPass();});
-  }
-}
-

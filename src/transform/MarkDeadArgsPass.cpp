@@ -8,6 +8,11 @@
 
 using namespace mlir;
 
+namespace xla_jit {
+#define GEN_PASS_DEF_MARKDEADARGSPASS
+#include "transform/Passes.h.inc"
+} // namespace xla_jit
+
 namespace {
 // INFO: this pass is different from the original TrimArgsPass.cpp, which only
 // concerns about the shape arguments in workdistribute cases. The objective of
@@ -15,11 +20,7 @@ namespace {
 // eliminated in the final StableHLO code as dead args so they can also be
 // trimmed. And this kind of args only appear in DO loop programs.
 struct MarkDeadArgsPass
-    : public PassWrapper<MarkDeadArgsPass, OperationPass<func::FuncOp>> {
-  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(MarkDeadArgsPass)
-
-  StringRef getArgument() const override { return "jforce-mark-dead-args"; }
-
+    : public xla_jit::impl::MarkDeadArgsPassBase<MarkDeadArgsPass> {
   void runOnOperation() override {
     func::FuncOp funcOp = getOperation();
     if (funcOp.isExternal()) {
@@ -47,14 +48,3 @@ struct MarkDeadArgsPass
   }
 };
 } // namespace
-
-namespace xla_jit {
-std::unique_ptr<mlir::Pass> createMarkDeadArgsPass() {
-  return std::make_unique<MarkDeadArgsPass>();
-}
-
-void registerMarkDeadArgsPass() {
-  ::mlir::registerPass(
-      []() -> std::unique_ptr<mlir::Pass> { return createMarkDeadArgsPass(); });
-}
-} // namespace xla_jit
