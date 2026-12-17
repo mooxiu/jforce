@@ -393,6 +393,16 @@ static LogicalResult affineMapToSlice(affine::AffineValueMap accessValueMap,
       strides.push_back(1);
       continue;
     }
+    // A symbol has no range: access it with a gather or scatter, as upstream.
+    if (expr.walk([](AffineExpr e) {
+              if (isa<AffineSymbolExpr>(e)) {
+                return WalkResult::interrupt();
+              }
+              return WalkResult::advance();
+            })
+            .wasInterrupted()) {
+      return failure();
+    }
 
     Value iv = getIVForExpr(accessValueMap, expr);
     if (affine::isAffineForInductionVar(iv) && !pc.isParallelIV(iv)) {
@@ -1898,7 +1908,9 @@ static LogicalResult tryRaisingLockStepForOpToStableHLO(
   if (pc.options.dump_failed_lockstep) {
     llvm::errs() << " failed lockstep of for raise: " << *forOp << "\n";
   }
-  return forOp.emitError("Not lockstep executable") << *forOp;
+  return forOp.emitError("serial loop is not supported, its iterations may "
+                         "depend on each other: ")
+         << *forOp;
 }
 
 static LogicalResult
@@ -2229,6 +2241,12 @@ tryRaisingOpToStableHLO(Operation *op, IRMapping &mapping, OpBuilder &builder,
         needsGeneralScatterGather(accessValueMap);
 
     if (emitAsScatter) {
+      // emitStoreAsScatter would drop the mask and store unconditionally.
+      if (pc.mask) {
+        return op->emitError("conditional affine.store (scatter) is not "
+                             "supported: ")
+               << *op;
+      }
       SmallVector<Value> sIndices;
       for (auto E : accessValueMap.getAffineMap().getResults()) {
         auto [expandedIndex, indexMap] = expandAffineExpr(
@@ -3158,10 +3176,11 @@ tryRaisingOpToStableHLO(Operation *op, IRMapping &mapping, OpBuilder &builder,
 
   // Inner for op
   if (auto forOp = dyn_cast<affine::AffineForOp>(op)) {
-    if (pc.options.enableLockstepFor &&
-        tryRaisingLockStepForOpToStableHLO(forOp, mapping, builder, maps, pc)
-            .succeeded()) {
-      return success();
+    // Do not fall back to a while loop or unrolling: on a GPU a serial loop is
+    // slower than the original OpenMP code.
+    if (pc.options.enableLockstepFor) {
+      return tryRaisingLockStepForOpToStableHLO(forOp, mapping, builder, maps,
+                                                pc);
     }
     if (pc.options.preferWhileRaising &&
         tryRaisingForOpToStableHLOWhile(forOp, mapping, builder, maps, pc)

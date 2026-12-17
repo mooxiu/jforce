@@ -1,6 +1,8 @@
 #include "flang/Optimizer/Dialect/FIROps.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/Block.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/Operation.h"
@@ -136,13 +138,45 @@ static void replaceLoopSignature(OpBuilder& opBuilder, fir::DoLoopOp doLoop){
   doLoop.erase();
 }
 
+// Makes a loop with a constant negative step count up from 0, because flang's
+// AffinePromotion computes wrong indices for negative steps. Example:
+//  fir.do_loop %j = %c479 to %c0 step %c-1 { use(%j) }
+// becomes
+//  fir.do_loop %k = %c0 to %c479 step %c1 { %j = 479 - %k * 1; use(%j) }
+static void normalizeNegativeStep(OpBuilder& opBuilder, fir::DoLoopOp doLoop) {
+  auto step = getConstantIntValue(doLoop.getStep());
+  if (!step || *step >= 0 || doLoop.getNumResults() > 0) {
+    return;
+  }
+
+  auto loc = doLoop.getLoc();
+  Value lb = doLoop.getLowerBound();
+  opBuilder.setInsertionPoint(doLoop);
+  Value zero = arith::ConstantIndexOp::create(opBuilder, loc, 0);
+  Value one = arith::ConstantIndexOp::create(opBuilder, loc, 1);
+  Value stride = arith::ConstantIndexOp::create(opBuilder, loc, -*step);
+  // The upper bound is inclusive: last k = (lb - ub) floordiv stride, which is
+  // negative when the loop does not run.
+  Value range = arith::SubIOp::create(opBuilder, loc, lb, doLoop.getUpperBound());
+  Value last = arith::FloorDivSIOp::create(opBuilder, loc, range, stride);
+  doLoop.setLowerBound(zero);
+  doLoop.setUpperBound(last);
+  doLoop.setStep(one);
+
+  opBuilder.setInsertionPointToStart(doLoop.getBody());
+  Value k = doLoop.getInductionVar();
+  auto offset = arith::MulIOp::create(opBuilder, loc, k, stride);
+  Value iv = arith::SubIOp::create(opBuilder, loc, lb, offset);
+  k.replaceAllUsesExcept(iv, offset);
+}
+
 struct CleanFIRLoopPass
     : public PassWrapper<CleanFIRLoopPass, OperationPass<func::FuncOp>> {
 
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CleanFIRLoopPass)
 
   void getDependentDialects(DialectRegistry &registry) const override {
-    registry.insert<memref::MemRefDialect>();
+    registry.insert<arith::ArithDialect, memref::MemRefDialect>();
     return;
   }
 
@@ -162,6 +196,7 @@ struct CleanFIRLoopPass
         replaceLoopSignature(opBuilder, doLoop);
       }
     } 
+    funcOp.walk([&](fir::DoLoopOp doLoop){normalizeNegativeStep(opBuilder, doLoop);});
     // funcOp.dump();
   };
 };

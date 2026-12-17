@@ -1,6 +1,7 @@
 // TODO: add check
 // RUN: split-file %s %t
 // RUN: %jforce-opt %t/2d-axpy.mlir --jforce-clean-fir-loop | FileCheck %s --check-prefix=AXPY2D
+// RUN: %jforce-opt %t/negative-step.mlir --jforce-clean-fir-loop --canonicalize | FileCheck %s --check-prefix=NEGSTEP
 
 //--- 2d-axpy.mlir
 // AXPY2D-LABEL: func.func @kernel
@@ -49,4 +50,44 @@ module {
     }
     omp.terminator
   }
+}
+
+//--- negative-step.mlir
+func.func private @use_i32(i32)
+func.func private @use_index(index)
+
+// do j = 479, 0, -1
+// NEGSTEP-LABEL: func.func @backward(
+// NEGSTEP:         fir.do_loop %[[K:[a-z0-9]+]] = %c0 to %c479 step %c1 {
+// NEGSTEP-NEXT:      %[[J:.+]] = arith.subi %c479, %[[K]] : index
+// NEGSTEP-NEXT:      %[[JI32:.+]] = fir.convert %[[J]] : (index) -> i32
+// NEGSTEP-NEXT:      call @use_i32(%[[JI32]])
+func.func @backward() {
+  %c479 = arith.constant 479 : index
+  %c0 = arith.constant 0 : index
+  %c-1 = arith.constant -1 : index
+  %c-1_i32 = arith.constant -1 : i32
+  %init = fir.convert %c479 : (index) -> i32
+  %r = fir.do_loop %iv = %c479 to %c0 step %c-1 iter_args(%j = %init) -> (i32) {
+    func.call @use_i32(%j) : (i32) -> ()
+    %next = arith.addi %j, %c-1_i32 : i32
+    fir.result %next : i32
+  }
+  return
+}
+
+// do j = 10, 1, -2 visits 10, 8, 6, 4, 2.
+// NEGSTEP-LABEL: func.func @backward_by_two(
+// NEGSTEP:         fir.do_loop %[[K:[a-z0-9]+]] = %c0 to %c4 step %c1 {
+// NEGSTEP-NEXT:      %[[KS:.+]] = arith.muli %[[K]], %c2 : index
+// NEGSTEP-NEXT:      %[[J:.+]] = arith.subi %c10, %[[KS]] : index
+// NEGSTEP-NEXT:      call @use_index(%[[J]])
+func.func @backward_by_two() {
+  %c10 = arith.constant 10 : index
+  %c1 = arith.constant 1 : index
+  %c-2 = arith.constant -2 : index
+  fir.do_loop %j = %c10 to %c1 step %c-2 {
+    func.call @use_index(%j) : (index) -> ()
+  }
+  return
 }
