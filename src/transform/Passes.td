@@ -196,4 +196,7 @@ def TrimArgsPass : Pass<"jforce-trim-args", "::mlir::func::FuncOp"> {
   let summary = "Remove the arguments the kernel does not read (deprecated)";
 }
 
+def StencilOptimizationPass : Pass<"jforce-stencil-optimization", "::mlir::func::FuncOp"> {
+  let summary = "Optimize stencil logic to avoid all-gather";
+}
 #endif // JFORCE_TRANSFORM_PASSES_TD

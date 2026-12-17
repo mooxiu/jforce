@@ -35,6 +35,7 @@ add_library(JitTransforms STATIC
   FoldRepeatConversionPass.cpp
   CmpToMINMAXPass.cpp
   Utils.cpp
+  StencilOptimizationPass.cpp
 
   # INFO: some passes copied and adapted from Enzyme-JAX project
   EnzymeJAX/PolygeistMem2RegPass.cpp
