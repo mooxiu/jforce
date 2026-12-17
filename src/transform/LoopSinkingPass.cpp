@@ -44,6 +44,7 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include <memory>
 
@@ -92,8 +93,21 @@ struct SinkToInnerLoop : OpRewritePattern<affine::AffineForOp> {
       return failure();
     }
 
-    for (auto opToMove: operationsToMove) {
-      rewriter.moveOpBefore(opToMove, innerLoop.getBody(), innerLoop.getBody()->begin());
+    /// if an outer affiner loop contains multiple affine loops, then we should
+    /// not naively do the move.
+    llvm::SmallPtrSet<Operation *, 8> toMove(operationsToMove.begin(),
+                                             operationsToMove.end());
+    for (Operation *op : operationsToMove) {
+      for (Operation *user : op->getUsers()) {
+        if (!innerLoop->isAncestor(user) && !toMove.contains(user)) {
+          return failure();
+        }
+      }
+    }
+
+    for (auto opToMove : operationsToMove) {
+      rewriter.moveOpBefore(opToMove, innerLoop.getBody(),
+                            innerLoop.getBody()->begin());
     }
     return success();
   }
