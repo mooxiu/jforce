@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -339,6 +340,52 @@ DeviceManager::DeviceManager(const PJRT_Api *api, PJRT_Client *client,
     std::exit(EXIT_FAILURE);
   }
 };
+
+// Return the minimum of maximum user-allocatable memories of all devices.
+// This function is supposed to be used only in calibration step.
+int64_t DeviceManager::getMemoryLimit() const {
+  int64_t limit = std::numeric_limits<int64_t>::max();
+  for (PJRT_Device *device : pjrtDevices_) {
+    PJRT_Device_MemoryStats_Args args = {
+        .struct_size = PJRT_Device_MemoryStats_Args_STRUCT_SIZE,
+        .device = device,
+    };
+    auto err = api_->PJRT_Device_MemoryStats(&args);
+    if (err) {
+      std::cerr << "[Error] Cannot get the memory limit of a device: "
+                << JitManager::getErrMsg(api_, err) << "\n";
+      std::exit(EXIT_FAILURE);
+    }
+    if (!args.bytes_limit_is_set) {
+      std::cerr << "[Error] A device does not report its memory limit\n";
+      std::exit(EXIT_FAILURE);
+    }
+    limit = std::min(limit, args.bytes_limit);
+  }
+  return limit;
+}
+
+int DeviceManager::getDeviceId(PJRT_Device *device) const {
+  PJRT_Device_GetDescription_Args descriptionArgs = {
+      .struct_size = PJRT_Device_GetDescription_Args_STRUCT_SIZE,
+      .device = device,
+  };
+  if (auto err = api_->PJRT_Device_GetDescription(&descriptionArgs)) {
+    std::cerr << "[Error] Cannot get the description of a device: "
+              << JitManager::getErrMsg(api_, err) << "\n";
+    std::exit(EXIT_FAILURE);
+  }
+  PJRT_DeviceDescription_Id_Args idArgs = {
+      .struct_size = PJRT_DeviceDescription_Id_Args_STRUCT_SIZE,
+      .device_description = descriptionArgs.device_description,
+  };
+  if (auto err = api_->PJRT_DeviceDescription_Id(&idArgs)) {
+    std::cerr << "[Error] Cannot get the id of a device: "
+              << JitManager::getErrMsg(api_, err) << "\n";
+    std::exit(EXIT_FAILURE);
+  }
+  return idArgs.id;
+}
 
 // // Creating PJRT Buffers for inputs.
 // // For normal tensor input value, creating view buffer to achieve zero copy.

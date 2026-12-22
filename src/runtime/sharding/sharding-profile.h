@@ -50,7 +50,7 @@ struct KernelLaunch {
 };
 
 struct KernelFlow {
-  // Kernel id -> StableHLO of the kernel before sharding, as text.
+  // hascode(original kernel code) -> StableHLO
   std::map<KernelId, std::string> kernels;
   // Every launch, in order.
   std::vector<KernelLaunch> launches;
