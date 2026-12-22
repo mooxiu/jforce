@@ -20,6 +20,9 @@ every op. It fails if the ILP cost differs from the exhaustive minimum under the
 same cost model. Examples with more than 10^6 combinations skip both searches,
 so their ILP result is printed but not verified; the normal runner refuses them.
 
+Costs are predicted times in microseconds, for the made-up machine in
+`testCalibration` (`sharding-test-utils.cpp`).
+
 Times are wall-clock in milliseconds and include generating strategies and
 building the ILP, not only the HiGHS solve. Measure in a Release build
 (`-DCMAKE_BUILD_TYPE=Release`); a Debug build also compiles HiGHS unoptimized.
@@ -33,12 +36,12 @@ For the default 2x2 mesh:
 | Example | Operators | Exhaustive combinations | Pruned combinations |
 | --- | --- | --- | --- |
 | addition | add | 9 | 9 |
-| chain | matmul, multiply, add, subtract | 6,561 | 9 |
-| branch | matmul, multiply, add, subtract, add | 59,049 | 81 |
-| square | matmul, matmul | 81 | 81 |
-| matvec | matvec, matvec | 16 | 16 |
-| conflict | matmul, matmul, add | 729 | 81 |
-| layers | 10 matmuls, 10 add/multiply/subtract | 1.15e18 | not enumerated |
+| chain | matmul, multiply, add, subtract | 11,664 | 16 |
+| branch | matmul, multiply, add, subtract, add | 104,976 | 144 |
+| square | matmul, matmul | 256 | 256 |
+| matvec | matvec, matvec | 81 | 81 |
+| conflict | matmul, matmul, add | 2,304 | 256 |
+| layers | 10 matmuls, 10 add/multiply/subtract | 3.83e21 | not enumerated |
 
 ## File responsibilities
 

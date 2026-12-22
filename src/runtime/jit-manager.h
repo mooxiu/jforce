@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <shared_mutex>
 #include <string>
@@ -162,6 +163,10 @@ public:
                                        const ShardSlices &slices,
                                        size_t elementSize);
   PJRT_Buffer *createLiteralBuffer(int devIdx, const TensorDesc &inputArg);
+  // Bytes XLA can allocate on a device: the least over all devices.
+  int64_t getMemoryLimit() const;
+  // The id PJRT identifies a device with.
+  int getDeviceId(PJRT_Device *device) const;
 };
 
 class JitManager {
@@ -173,13 +178,20 @@ private:
   JitManager();
   CacheManager cacheManager;
   DeviceManager deviceManager;
-  Sharder sharder;
+  // Its mesh covers deviceManager.pjrtDevices_. On the heap, because the plans
+  // in programPlan reference its mesh axes.
+  std::unique_ptr<Sharder> sharder;
 
   // Sharding phases, chosen by environment variables (see JitManager()).
   // Profiling phase: records the kernel flow of this run.
   std::optional<FlowRecorder> flowRecorder;
   // Tuned phase: the plan for the flow of an earlier run.
   std::optional<ProgramPlan> programPlan;
+
+  // Choose the devices to run on, among the visible ones, and the plan of every
+  // kernel: solve the ILP once per calibrated device set and take the fastest.
+  void tuneFlow(const std::string &flowPath,
+                const std::string &calibrationPath);
 
   KernelPlan getKernelPlan(const KernelId &kernelId,
                            mlir::func::FuncOp kernelFunc);

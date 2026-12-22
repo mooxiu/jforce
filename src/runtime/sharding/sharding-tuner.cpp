@@ -4,9 +4,11 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Operation.h"
 #include "mlir/IR/OwningOpRef.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Support/LLVM.h"
+#include "runtime/sharding/calibration-reader.h"
 #include "runtime/sharding/sharding-codec.h"
 #include "runtime/sharding/sharding-profile.h"
 #include "runtime/sharding/sharding-types.h"
@@ -17,7 +19,10 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/Casting.h"
+#include "llvm/Support/FormatVariadic.h"
 #include "llvm/Support/raw_ostream.h"
+#include <algorithm>
+#include <cassert>
 #include <cstdlib>
 #include <map>
 #include <numeric>
@@ -67,9 +72,10 @@ getDotLoops(int64_t lhsRank, int64_t rhsRank,
   return loops;
 }
 
-// Strategies of a dot_general. Every mesh axis splits one of its loops, so no
-// computation is repeated: with d loops and k mesh axes there are d^k
-// strategies. Splitting a loop splits the dim it indexes in each tensor.
+// Strategies of a dot_general. Every mesh axis splits one of its loops or is
+// unused, so that the devices along it repeat the same computation: with d
+// loops and k mesh axes there are (d+1)^k strategies. Splitting a loop splits
+// the dim it indexes in each tensor.
 // e.g. a matmul has 3 loops (M, N, K) and a matrix-vector product 2 (M, K).
 // Dimension sizes are assumed divisible by the axis sizes (padding later).
 llvm::SmallVector<OpStrategy>
@@ -93,6 +99,9 @@ getDotStrategies(mlir::RankedTensorType lhsType, mlir::RankedTensorType rhsType,
     }
     llvm::SmallVector<OpStrategy> next;
     for (const OpStrategy &strategy : strategies) {
+      // An unused axis repeats the computation.
+      next.push_back(strategy);
+
       for (const DotLoop &loop : loops) {
         OpStrategy split = strategy;
         if (loop.lhsDim >= 0) {
@@ -124,6 +133,9 @@ getShardings(mlir::RankedTensorType type, llvm::ArrayRef<MeshAxis> meshAxes) {
   llvm::SmallVector<TensorSharding> shardings{TensorSharding(type.getRank())};
 
   for (const MeshAxis &axis : meshAxes) {
+    if (axis.size == 1) {
+      continue;
+    }
     llvm::SmallVector<TensorSharding> next;
     for (const auto &sharding : shardings) {
       // An unused axis remains replicated.
@@ -195,18 +207,22 @@ static double getBytes(Type type) {
          tensorType.getElementTypeBitWidth() / 8.0;
 }
 
-// True if the dot_general does enough computation that every mesh axis must
-// split it; any other one stays replicated. For now these are a matmul (two
-// matrices) and a matrix-vector product, over one contracting dim.
-// TODO: decide it by size: compare the computation time with the latency of a
-// collective, both from the profiling run.
-static bool isComputeHeavy(stablehlo::DotGeneralOp dot) {
-  int64_t lhsRank = dot.getLhs().getType().getRank();
-  int64_t rhsRank = dot.getRhs().getType().getRank();
-  auto dims = dot.getDotDimensionNumbers();
-  return dims.getLhsBatchingDimensions().empty() &&
-         dims.getLhsContractingDimensions().size() == 1 && lhsRank <= 2 &&
-         rhsRank <= 2 && lhsRank + rhsRank >= 3;
+// Number of parts a dim is split into.
+static int64_t getNumShards(const DimSharding &dim) {
+  int64_t shards = 1;
+  for (const MeshAxis &axis : dim) {
+    shards *= axis.size;
+  }
+  return shards;
+}
+
+// Bytes one device holds of a tensor of `type` with this sharding.
+static double getShardBytes(Type type, const TensorSharding &sharding) {
+  double bytes = getBytes(type);
+  for (const DimSharding &dim : sharding) {
+    bytes /= getNumShards(dim);
+  }
+  return bytes;
 }
 
 // Fallback for unsupported ops: every operand and result replicated.
@@ -225,14 +241,12 @@ static OpStrategy getReplicatedStrategy(Operation *op) {
   return strategy;
 }
 
-// TODO: currently only matmul, matvec and element-wise operation have
-// strategies other than replication! Should add more into this.
+// TODO: currently only dot_general and element-wise operations have strategies
+// other than replication! Should add more into this.
 static llvm::SmallVector<OpStrategy>
 getOpStrategies(Operation *op, llvm::ArrayRef<MeshAxis> meshAxes) {
   llvm::SmallVector<OpStrategy> strategies;
-  // TODO: should we also deal with higher dimensional dot-general?
-  auto dot = llvm::dyn_cast<stablehlo::DotGeneralOp>(op);
-  if (dot && isComputeHeavy(dot)) {
+  if (auto dot = llvm::dyn_cast<stablehlo::DotGeneralOp>(op)) {
     strategies =
         getDotStrategies(dot.getLhs().getType(), dot.getRhs().getType(),
                          dot.getDotDimensionNumbers(), meshAxes);
@@ -250,9 +264,10 @@ getOpStrategies(Operation *op, llvm::ArrayRef<MeshAxis> meshAxes) {
   return strategies;
 }
 
-// c_v: a sharded K dimension leaves partial sums of C, which need an
-// all-reduce over those axes: 2(n-1)/n * bytes of the local C shard.
-static double getCommCost(Operation *op, const OpStrategy &strategy) {
+// Time (us) of the communication inside an op: a sharded K dimension leaves
+// partial sums of C on each device, which need an all-reduce over those axes.
+static double getCommCost(Operation *op, const OpStrategy &strategy,
+                          const Calibration &calibration) {
 
   // TODO: this only considers the situation where one GPU can hold all the
   // data. For the situation where one GPU cannot hold all the data, consider
@@ -266,32 +281,20 @@ static double getCommCost(Operation *op, const OpStrategy &strategy) {
         llvm::cast<stablehlo::DotGeneralOp>(op).getDotDimensionNumbers();
     int64_t n = 1;
     for (int64_t lhsK : dims.getLhsContractingDimensions()) {
-      for (const auto &axis : strategy.operands[0][lhsK]) {
-        n *= axis.get().size;
-      }
+      n *= getNumShards(strategy.operands[0][lhsK]);
     }
     if (n == 1) {
       return 0;
     }
-    // shardBytes is the bytes on each device.
     // Consider a 2x2 device mesh, and a matrix multiplication C = A x B.
     //
     // Sharding:
     // - sharding A's dim-1 with axis-0. Each partition is M x (K/2)
-    // - sharding B's dim-0 with axis-1. Each partition is (K/2) x N
-    // Therefore, on each partition, it will get a M x N matrix.
-    //
-    // Cost:
-    // Reduce-Scatter: chunk each part in device size: N, pass around the each
-    // part (N - 1), therefore sending (N-1)/N All-gather: send added part to
-    // all, again, (N-1)/N In total: 2(N-1)/N
-    double shardBytes = getBytes(op->getResult(0).getType());
-    for (const auto &dim : strategy.results[0]) {
-      for (const auto &axis : dim) {
-        shardBytes /= axis.get().size;
-      }
-    }
-    return 2.0 * (n - 1) / n * shardBytes;
+    // - sharding B's dim-0 with axis-0. Each partition is (K/2) x N
+    // Therefore, on each partition, it will get a M x N matrix of partial
+    // sums, which the all-reduce adds up.
+    return calibration.allReduce.getTime(
+        getShardBytes(op->getResult(0).getType(), strategy.results[0]));
   };
 
   // With every operand and result replicated, each device computes the whole
@@ -325,6 +328,59 @@ static double getCommCost(Operation *op, const OpStrategy &strategy) {
   return 0;
 }
 
+// Time (us) one device computes an op on its shards, by the roofline model:
+// the larger of flops / peak flops and bytes / memory bandwidth. Every device
+// computes a replicated op in full, so it costs more than a split one.
+// - bytes: only the kernel arguments the op reads and the results the kernel
+//   returns. XLA fuses the ops in between, so their values stay out of memory.
+//   e.g. A = A + u1*v1 + u2*v2 has several ops as large as A, but reads A once
+//   and writes it once.
+// - flops: only of a dot_general, 2 * M * N * K for a matmul. Memory bounds
+//   every other op.
+static double getComputeCost(Operation *op, const OpStrategy &strategy,
+                             const Calibration &calibration) {
+  double bytes = 0;
+  for (OpOperand &operand : op->getOpOperands()) {
+    if (llvm::isa<BlockArgument>(operand.get())) {
+      bytes += getShardBytes(operand.get().getType(),
+                             strategy.operands[operand.getOperandNumber()]);
+    }
+  }
+  for (OpResult result : op->getResults()) {
+    if (llvm::any_of(result.getUsers(), llvm::IsaPred<func::ReturnOp>)) {
+      bytes += getShardBytes(result.getType(),
+                             strategy.results[result.getResultNumber()]);
+    }
+  }
+
+  double memTransTime = bytes / calibration.memoryBandwidth;
+  return TypeSwitch<Operation *, double>(op)
+      .Case([&](stablehlo::DotGeneralOp dot) {
+        RankedTensorType lhsType = dot.getLhs().getType();
+        Type elementType = lhsType.getElementType();
+        double elementBytes = elementType.getIntOrFloatBitWidth() / 8.0;
+        double flops = 2 * getShardBytes(dot.getType(), strategy.results[0]) /
+                       elementBytes;
+        for (int64_t lhsK :
+             dot.getDotDimensionNumbers().getLhsContractingDimensions()) {
+          flops *= static_cast<double>(lhsType.getDimSize(lhsK)) /
+                   getNumShards(strategy.operands[0][lhsK]);
+        }
+        assert(elementType.isF32() || elementType.isF64());
+        double peak =
+            elementType.isF32() ? calibration.f32Flops : calibration.f64Flops;
+        return std::max(memTransTime, flops / peak);
+      })
+      .Default([&](Operation *op) { return memTransTime; });
+}
+
+// c_v: time (us) of an op with one strategy.
+static double getOpCost(Operation *op, const OpStrategy &strategy,
+                        const Calibration &calibration) {
+  return getComputeCost(op, strategy, calibration) +
+         getCommCost(op, strategy, calibration);
+}
+
 // True if `to` shards a dimension other than `dim` with `axis`.
 static bool isOnOtherDim(const MeshAxis &axis, size_t dim,
                          const TensorSharding &to) {
@@ -341,27 +397,26 @@ static bool isOnOtherDim(const MeshAxis &axis, size_t dim,
   return false;
 }
 
-// Cost of converting one tensor of `type` from sharding `from` to sharding
+// Time (us) to convert one tensor of `type` from sharding `from` to sharding
 // `to`. Each axis of `from` beyond joined = join(from, to) leaves its
 // dimension:
 // - moved: `to` uses it on another dimension, so an all-to-all over the moved
-//   axes (m devices) sends (m-1)/m of the local shard.
+//   axes (m devices) reshards m local shards.
 // - gathered: `to` does not use it, so an all-gather over the gathered axes
-//   (g devices) receives (g-1) local shards.
+//   (g devices) puts g local shards together.
 // The all-to-all goes first, while shards are small. Axes `to` adds are
 // sliced locally, with no communication.
 // e.g. a 12x12 f64 tensor on 3 devices, [{x}, {}] -> [{}, {x}]: x moves,
-// m = 3, local shard 384 bytes, cost 2/3 * 384 = 256 bytes.
+// m = 3, local shard 384 bytes: an all-to-all of 3 * 384 = 1152 bytes.
 static double getReshardCost(const TensorSharding &from,
-                             const TensorSharding &to, Type type) {
+                             const TensorSharding &to, Type type,
+                             const Calibration &calibration) {
   TensorSharding joined = join(from, to);
   int64_t moved = 1;    // devices in one all-to-all group
   int64_t gathered = 1; // devices in one all-gather group
-  int64_t shards = 1;   // shards of the tensor at `from`
   for (size_t dim = 0; dim < from.size(); ++dim) {
     for (size_t i = 0; i < from[dim].size(); ++i) {
       const MeshAxis &axis = from[dim][i].get();
-      shards *= axis.size;
       // joined[dim] is a prefix of from[dim]; those axes stay.
       if (i < joined[dim].size()) {
         continue;
@@ -373,17 +428,26 @@ static double getReshardCost(const TensorSharding &from,
       }
     }
   }
-  double shardBytes = getBytes(type) / shards;
-  return (moved - 1.0) / moved * shardBytes + (gathered - 1.0) * shardBytes;
+  double shardBytes = getShardBytes(type, from);
+  double cost = 0;
+  if (moved > 1) {
+    cost += calibration.allToAll.getTime(moved * shardBytes);
+  }
+  if (gathered > 1) {
+    cost += calibration.allGather.getTime(gathered * shardBytes);
+  }
+  return cost;
 }
 
 // R_vu[i][j]: reshard cost of every value the edge carries.
 static double getEdgeReshardCost(const Edge &edge, const OpStrategy &src,
-                                 const OpStrategy &tgt) {
+                                 const OpStrategy &tgt,
+                                 const Calibration &calibration) {
   double cost = 0;
   for (auto [resultIdx, operandIdx] : edge.valuePairs) {
-    cost += getReshardCost(src.results[resultIdx], tgt.operands[operandIdx],
-                           edge.srcOp->getResult(resultIdx).getType());
+    cost +=
+        getReshardCost(src.results[resultIdx], tgt.operands[operandIdx],
+                       edge.srcOp->getResult(resultIdx).getType(), calibration);
   }
   return cost;
 }
@@ -400,6 +464,13 @@ void Graph::addEdge(Operation *srcOp, Operation *tgtOp,
     }
   }
   edges.push_back(Edge{srcOp, tgtOp, {valuePair}});
+}
+
+static void setHighsOptions(Highs &highs) {
+  highs.setOptionValue("output_flag", false);
+  // By default HiGHS stops within 0.01% of the optimum. With many launches
+  // that is more than a whole collective.
+  highs.setOptionValue("mip_rel_gap", 0.0);
 }
 
 // Add one node to the ILP: one binary column s_v,i per choice with cost
@@ -537,7 +608,8 @@ static OpStrategy getNaiveStrategy(Operation *op,
 //   user is local and costs nothing: they have no nodes or edges.
 // - s_v binary and one-hot.
 // - e_vu continuous in [0, 1]; the constraints force e_vu = s_v s_u^T.
-ShardingPlan Graph::tuneForTesting(llvm::ArrayRef<MeshAxis> meshAxes) {
+ShardingPlan Graph::tuneForTesting(llvm::ArrayRef<MeshAxis> meshAxes,
+                                   const Calibration &calibration) {
   if (isNaiveMode()) {
     ShardingPlan chosen;
     for (Operation *op : opSet) {
@@ -547,7 +619,7 @@ ShardingPlan Graph::tuneForTesting(llvm::ArrayRef<MeshAxis> meshAxes) {
   }
 
   Highs highs;
-  highs.setOptionValue("output_flag", false);
+  setHighsOptions(highs);
 
   // Op nodes: one column per strategy, cost c_v.
   llvm::DenseMap<Operation *, llvm::SmallVector<OpStrategy>> strategies;
@@ -556,7 +628,7 @@ ShardingPlan Graph::tuneForTesting(llvm::ArrayRef<MeshAxis> meshAxes) {
     strategies[op] = getOpStrategies(op, meshAxes);
     llvm::SmallVector<double> costs;
     for (const auto &strategy : strategies[op]) {
-      costs.push_back(getCommCost(op, strategy));
+      costs.push_back(getOpCost(op, strategy, calibration));
     }
     firstCol[op] = addIlpNode(highs, costs);
   }
@@ -568,7 +640,7 @@ ShardingPlan Graph::tuneForTesting(llvm::ArrayRef<MeshAxis> meshAxes) {
       const auto &tgt = strategies[edge.tgtOp];
       addIlpEdge(highs, firstCol[edge.srcOp], src.size(), firstCol[edge.tgtOp],
                  tgt.size(), [&](size_t i, size_t j) {
-                   return getEdgeReshardCost(edge, src[i], tgt[j]);
+                   return getEdgeReshardCost(edge, src[i], tgt[j], calibration);
                  });
     }
   }
@@ -612,15 +684,16 @@ Graph buildGraph(func::FuncOp kernel) {
   return graph;
 }
 
-double getPlanCost(const Graph &graph, const ShardingPlan &plan) {
+double getPlanCost(const Graph &graph, const ShardingPlan &plan,
+                   const Calibration &calibration) {
   double cost = 0;
   for (Operation *op : graph.opSet) {
-    cost += getCommCost(op, plan.at(op));
+    cost += getOpCost(op, plan.at(op), calibration);
   }
   for (const auto &entry : graph.edgeMap) {
     for (const Edge &edge : entry.second) {
-      cost +=
-          getEdgeReshardCost(edge, plan.at(edge.srcOp), plan.at(edge.tgtOp));
+      cost += getEdgeReshardCost(edge, plan.at(edge.srcOp), plan.at(edge.tgtOp),
+                                 calibration);
     }
   }
   return cost;
@@ -644,24 +717,12 @@ KernelPlan getDefaultReplicatedPlan(func::FuncOp kernel) {
   return plan;
 }
 
-// Bytes one device holds of a tensor of `type` with this sharding.
-static double getShardBytes(Type type, const TensorSharding &sharding) {
-  double bytes = getBytes(type);
-  for (const DimSharding &dim : sharding) {
-    for (const MeshAxis &axis : dim) {
-      bytes /= axis.size;
-    }
-  }
-  return bytes;
-}
-
-// Weight of device memory in the objective, per byte one device holds. It is
-// small, so it only breaks ties between plans with the same communication:
-// e.g. an array only read by elementwise ops costs no communication whether it
-// is replicated or split; with this weight the split one wins.
-// TODO: a memory budget per device as a constraint, so that an array too
-// large for one device must be split.
-static constexpr double kMemoryCostPerByte = 1e-3;
+// Breaks ties between plans that take the same time: the one that holds fewer
+// bytes on a device wins. So small that it never outweighs a collective: 60 GB
+// count as 60 us.
+// e.g. a matrix of which every device uses only its own part costs no time
+// whether it is replicated or split; with this it is split.
+static constexpr double kTieBreakPerByte = 1e-9;
 
 // Kernel arguments that must share one layout.
 // A plan is per kernel, so a kernel argument (kernel id, argument index) has
@@ -672,8 +733,7 @@ static constexpr double kMemoryCostPerByte = 1e-3;
 // h0 and argument 2 of h1, so h0:0 and h1:2 are one group; a (h1:0) and
 // b (h1:1) are a group each.
 struct ArgGroups {
-  // Group of each argument of each kernel, by kernel id; -1 for a by-value
-  // scalar.
+  // kernelID -> its argument arrays
   std::map<KernelId, std::vector<int64_t>> ofKernel;
   // Number of arrays in each group.
   std::vector<int64_t> arrayCounts;
@@ -764,7 +824,8 @@ struct KernelNodes {
 static KernelNodes addKernelToIlp(
     Highs &highs, func::FuncOp kernel, llvm::ArrayRef<int64_t> argGroups,
     int64_t count, llvm::ArrayRef<llvm::SmallVector<TensorSharding>> layouts,
-    llvm::ArrayRef<HighsInt> groupCol, llvm::ArrayRef<MeshAxis> meshAxes) {
+    llvm::ArrayRef<HighsInt> groupCol, llvm::ArrayRef<MeshAxis> meshAxes,
+    const Calibration &calibration) {
   KernelNodes nodes;
   Graph graph = buildGraph(kernel);
   // Ops are visited in program order, not in the order of graph.opSet, so
@@ -777,7 +838,7 @@ static KernelNodes addKernelToIlp(
     nodes.strategies[op] = getOpStrategies(op, meshAxes);
     llvm::SmallVector<double> costs;
     for (const OpStrategy &strategy : nodes.strategies[op]) {
-      costs.push_back(count * getCommCost(op, strategy));
+      costs.push_back(count * getOpCost(op, strategy, calibration));
     }
     nodes.firstCol[op] = addIlpNode(highs, costs);
   }
@@ -794,7 +855,8 @@ static KernelNodes addKernelToIlp(
       addIlpEdge(highs, nodes.firstCol[edge.srcOp], src.size(),
                  nodes.firstCol[edge.tgtOp], tgt.size(),
                  [&](size_t i, size_t j) {
-                   return count * getEdgeReshardCost(edge, src[i], tgt[j]);
+                   return count *
+                          getEdgeReshardCost(edge, src[i], tgt[j], calibration);
                  });
     }
   }
@@ -815,7 +877,7 @@ static KernelNodes addKernelToIlp(
                  tgt.size(), [&](size_t i, size_t j) {
                    return count * getReshardCost(src[i],
                                                  tgt[j].operands[operandIdx],
-                                                 arg.getType());
+                                                 arg.getType(), calibration);
                  });
     }
   }
@@ -848,7 +910,7 @@ static KernelNodes addKernelToIlp(
       addIlpEdge(highs, groupCol[srcArgGroupID], srcLayout.size(),
                  groupCol[groupID], tgtLayout.size(), [&](size_t i, size_t j) {
                    return count * getReshardCost(srcLayout[i], tgtLayout[j],
-                                                 arg.getType());
+                                                 arg.getType(), calibration);
                  });
       continue;
     }
@@ -865,7 +927,7 @@ static KernelNodes addKernelToIlp(
                tgt.size(), [&](size_t i, size_t j) {
                  return count *
                         getReshardCost(src[i].results[result.getResultNumber()],
-                                       tgt[j], result.getType());
+                                       tgt[j], result.getType(), calibration);
                });
   }
   return nodes;
@@ -883,8 +945,11 @@ static size_t getChosen(const std::vector<double> &value, HighsInt first,
   std::exit(EXIT_FAILURE);
 }
 
-ProgramPlan tuneProgram(const KernelFlow &flow, MLIRContext &ctx,
-                        llvm::ArrayRef<MeshAxis> meshAxes) {
+std::optional<TunedProgram> tuneProgram(const KernelFlow &flow,
+                                        MLIRContext &ctx,
+                                        llvm::ArrayRef<MeshAxis> meshAxes,
+                                        const Calibration &calibration,
+                                        double deviceMemory) {
   // Parse serialized stablehlo kernel functions into `kernels`, for the purpose
   // of computing cost.
   std::map<KernelId, func::FuncOp> kernels;
@@ -954,39 +1019,59 @@ ProgramPlan tuneProgram(const KernelFlow &flow, MLIRContext &ctx,
           getArgShardings(kernel, groups.ofKernel.at(kernelId), groupLayouts);
       plan[kernelId] = std::move(kernelPlan);
     }
-    return plan;
+    return TunedProgram{std::move(plan), 0};
   }
 
   Highs highs;
-  highs.setOptionValue("output_flag", false);
+  setHighsOptions(highs);
 
-  // Group nodes: one column per layout, costing the memory its arrays take.
+  // Group nodes: one column per layout. memoryCols and memoryShares collect,
+  // for every column, the share of the device memory that its arrays take.
   std::vector<llvm::SmallVector<TensorSharding>> layouts;
   std::vector<HighsInt> groupCol;
+  std::vector<HighsInt> memoryCols;
+  std::vector<double> memoryShares;
   for (size_t group = 0; group < groupTypes.size(); group++) {
     RankedTensorType type = groupTypes[group];
     layouts.push_back(getShardings(type, meshAxes));
     llvm::SmallVector<double> costs;
     for (const TensorSharding &layout : layouts.back()) {
-      costs.push_back(kMemoryCostPerByte * groups.arrayCounts[group] *
-                      getShardBytes(type, layout));
+      double bytes = groups.arrayCounts[group] * getShardBytes(type, layout);
+      costs.push_back(kTieBreakPerByte * bytes);
+      memoryShares.push_back(bytes / deviceMemory);
     }
     groupCol.push_back(addIlpNode(highs, costs));
+    for (size_t i = 0; i < costs.size(); i++) {
+      memoryCols.push_back(groupCol.back() + i);
+    }
   }
+
+  // The arrays must fit into the memory of a device, all of them at once.
+  // TODO: buffers that XLA allocates inside a kernel are not counted.
+  highs.addRow(-kHighsInf, 1, memoryCols.size(), memoryCols.data(),
+               memoryShares.data());
 
   // Op nodes and edges of every kernel.
   std::map<KernelId, KernelNodes> nodes;
   for (const auto &[kernelId, count] : counts) {
     nodes[kernelId] = addKernelToIlp(highs, kernels.at(kernelId),
-                                      groups.ofKernel.at(kernelId), count,
-                                      layouts, groupCol, meshAxes);
+                                     groups.ofKernel.at(kernelId), count,
+                                     layouts, groupCol, meshAxes, calibration);
   }
 
   highs.run();
+  llvm::errs() << "[sharding] devices ";
+  llvm::interleave(calibration.devices, llvm::errs(), "+");
+  if (highs.getModelStatus() == HighsModelStatus::kInfeasible) {
+    llvm::errs() << ": the arrays do not fit into the memory\n";
+    return std::nullopt;
+  }
   if (highs.getModelStatus() != HighsModelStatus::kOptimal) {
     llvm::errs() << "Sharding ILP is not solved to optimality!\n";
     std::exit(EXIT_FAILURE);
   }
+  const double time = highs.getInfo().objective_function_value;
+  llvm::errs() << llvm::formatv(": predicted {0:f3} ms\n", time / 1000);
   const std::vector<double> &value = highs.getSolution().col_value;
 
   TensorShardings groupLayouts;
@@ -1007,7 +1092,7 @@ ProgramPlan tuneProgram(const KernelFlow &flow, MLIRContext &ctx,
         getArgShardings(kernel, groups.ofKernel.at(kernelId), groupLayouts);
     plan[kernelId] = std::move(kernelPlan);
   }
-  return plan;
+  return TunedProgram{std::move(plan), time};
 }
 
 KernelIOShardings annotatePlan(func::FuncOp kernel, const KernelPlan &plan,

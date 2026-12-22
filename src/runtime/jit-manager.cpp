@@ -20,6 +20,8 @@
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Support/WalkResult.h"
 #include "pipelines.h"
+#include "pjrt-options.h"
+#include "runtime/sharding/calibration-reader.h"
 #include "runtime/sharding/sharding-codec.h"
 #include "shardy/dialect/sdy/ir/dialect.h"
 #include "stablehlo/dialect/StablehloOps.h"
@@ -37,6 +39,8 @@
 #include <dlfcn.h>
 #include <functional>
 #include <iostream>
+#include <limits>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -63,6 +67,7 @@ static std::string getPluginPath() {
 }
 
 static const PJRT_Api *loadPjrtAPi() {
+  setXlaEnvironment();
   auto handle_ =
       dlopen(getPluginPath().c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_DEEPBIND);
   if (!handle_) {
@@ -120,11 +125,33 @@ static TargetDeviceType getTargetDeviceFromEnv() {
   return TargetDeviceType::INVALID;
 }
 
+// The numbers of the devices in the order PJRT lists them:
+// CUDA_VISIBLE_DEVICES=1,2 is {1, 2}; without it all are visible, {0, 1, ...}.
+static std::vector<int> getVisibleDevices(size_t deviceCount) {
+  std::vector<int> visible;
+  const char *value = std::getenv("CUDA_VISIBLE_DEVICES");
+  if (!value) {
+    for (size_t i = 0; i < deviceCount; i++) {
+      visible.push_back(i);
+    }
+    return visible;
+  }
+  for (llvm::StringRef name : llvm::split(value, ",")) {
+    int device;
+    if (name.getAsInteger(10, device)) {
+      llvm::errs() << "CUDA_VISIBLE_DEVICES must list device numbers\n";
+      std::exit(EXIT_FAILURE);
+    }
+    visible.push_back(device);
+  }
+  return visible;
+}
+
 JitManager::JitManager()
     : pjrtApi(loadPjrtAPi()), pjrtClient(getPJRTClient(pjrtApi)),
       targetDeviceTy(getTargetDeviceFromEnv()),
       deviceManager(pjrtApi, pjrtClient, targetDeviceTy),
-      sharder(deviceManager.pjrtDevices_.size()) {
+      sharder(std::make_unique<Sharder>(deviceManager.pjrtDevices_.size())) {
   // Initialize context
   mlir::DialectRegistry registry;
   registry
@@ -143,7 +170,9 @@ JitManager::JitManager()
   // - JFORCE_FLOW_OUT=<file>: profiling phase. Run every kernel replicated and
   //   record the kernel flow into <file> at exit.
   // - JFORCE_FLOW_IN=<file>: tuned phase. Tune the flow in <file> once, here,
-  //   and run every kernel with its plan.
+  //   and run every kernel with its plan, on the devices that tuneFlow chooses.
+  //   JFORCE_CALIBRATION=<file> gives the speed of the machine
+  //   (tools/calibrate).
   // - neither: run every kernel replicated.
   const char *flowOut = std::getenv("JFORCE_FLOW_OUT");
   const char *flowIn = std::getenv("JFORCE_FLOW_IN");
@@ -155,13 +184,69 @@ JitManager::JitManager()
     flowRecorder.emplace(flowOut);
   }
   if (flowIn) {
-    programPlan =
-        tuneProgram(loadKernelFlow(flowIn), context, sharder.meshAxes);
-    for (const auto &[kernelId, plan] : *programPlan) {
-      llvm::errs() << "[sharding] kernel [";
-      llvm::interleaveComma(kernelId, llvm::errs());
-      llvm::errs() << "] args: " << toStr(plan.args) << "\n";
+    const char *calibrationPath = std::getenv("JFORCE_CALIBRATION");
+    if (!calibrationPath) {
+      llvm::errs() << "JFORCE_FLOW_IN needs JFORCE_CALIBRATION\n";
+      std::exit(EXIT_FAILURE);
     }
+    tuneFlow(flowIn, calibrationPath);
+  }
+}
+
+void JitManager::tuneFlow(const std::string &flowPath,
+                          const std::string &calibrationPath) {
+  const KernelFlow flow = loadKernelFlow(flowPath);
+  const std::vector<int> visible =
+      getVisibleDevices(deviceManager.pjrtDevices_.size());
+  const int64_t memoryLimit = deviceManager.getMemoryLimit();
+  // Evaluation configurations (JFORCE_SHARDING=naive, shardy or ilp) run on all
+  // visible devices.
+  const bool useAllDevices = std::getenv("JFORCE_SHARDING") != nullptr;
+
+  double bestTime = std::numeric_limits<double>::infinity();
+  std::vector<int> bestDevices;
+  llvm::SmallVector<PJRT_Device *> bestPjrtDevices;
+  for (const Calibration &calibration : loadCalibrations(calibrationPath)) {
+    if (useAllDevices && calibration.devices != visible) {
+      continue;
+    }
+    llvm::SmallVector<PJRT_Device *> pjrtDevices;
+    for (int device : calibration.devices) {
+      auto it = llvm::find(visible, device);
+      if (it != visible.end()) {
+        pjrtDevices.push_back(deviceManager.pjrtDevices_[it - visible.begin()]);
+      }
+    }
+    if (pjrtDevices.size() != calibration.devices.size()) {
+      continue;
+    }
+
+    auto candidate = std::make_unique<Sharder>(pjrtDevices.size());
+    std::optional<TunedProgram> tuned = tuneProgram(
+        flow, context, candidate->meshAxes, calibration, memoryLimit);
+    if (!tuned || tuned->time >= bestTime) {
+      continue;
+    }
+    bestTime = tuned->time;
+    bestDevices = calibration.devices;
+    bestPjrtDevices = std::move(pjrtDevices);
+    sharder = std::move(candidate);
+    programPlan = std::move(tuned->plan);
+  }
+  if (!programPlan) {
+    llvm::errs() << "No device set of " << calibrationPath
+                 << " can run the program\n";
+    std::exit(EXIT_FAILURE);
+  }
+  deviceManager.pjrtDevices_ = std::move(bestPjrtDevices);
+
+  llvm::errs() << "[sharding] run on devices ";
+  llvm::interleave(bestDevices, llvm::errs(), "+");
+  llvm::errs() << "\n";
+  for (const auto &[kernelId, plan] : *programPlan) {
+    llvm::errs() << "[sharding] kernel [";
+    llvm::interleaveComma(kernelId, llvm::errs());
+    llvm::errs() << "] args: " << toStr(plan.args) << "\n";
   }
 }
 
@@ -212,27 +297,11 @@ JitManager::compilePJRTExecutable(const std::string &func_code) {
   };
 
   auto getCompileOptionsProto = [&]() -> std::string {
-    xla::CompileOptionsProto opts = {};
-    opts.set_parameter_is_tupled_arguments(false);
-    opts.set_compile_portable_executable(false);
-    opts.set_profile_version(1);
-
-    xla::ExecutableBuildOptionsProto *build_opts =
-        opts.mutable_executable_build_options();
-    build_opts->set_num_replicas(1);
-    // build_opts->set_num_partitions(1);
-
-    build_opts->set_num_partitions(deviceManager.pjrtDevices_.size());
-    build_opts->set_use_spmd_partitioning(true);
-    build_opts->set_use_shardy_partitioner(true);
-    build_opts->allow_spmd_sharding_propagation_to_output();
-    build_opts->allow_spmd_sharding_propagation_to_parameters();
-
-    build_opts->set_device_memory_size(40LL << 30); // 40 GB
-
-    // Do not touch debug_options: a proto we create starts with every field
-    // 0, and XLA uses it as is instead of its defaults. Set dump and CUDA
-    // options through XLA_FLAGS (see scripts/utils.py).
+    std::vector<int> deviceIds;
+    for (PJRT_Device *device : deviceManager.pjrtDevices_) {
+      deviceIds.push_back(deviceManager.getDeviceId(device));
+    }
+    xla::CompileOptionsProto opts = getCompileOptions(deviceIds);
 
     DEBUG_PRINT("Before compile check: " << opts.DebugString());
 
@@ -379,12 +448,12 @@ mlir::ModuleOp JitManager::annotateDeviceMeshInfo(mlir::ModuleOp moduleOp) {
 
   // Mesh Constraints
   llvm::SmallVector<sdy::MeshAxisAttr> axes;
-  axes.resize(sharder.meshAxes.size());
-  for (int i = 0; i < sharder.meshAxes.size(); i++) {
-    MeshAxis axis = sharder.meshAxes[i];
+  axes.resize(sharder->meshAxes.size());
+  for (int i = 0; i < sharder->meshAxes.size(); i++) {
+    MeshAxis axis = sharder->meshAxes[i];
     axes[i] = sdy::MeshAxisAttr::get(&context, axis.name, axis.size);
   }
-  mlir::sdy::MeshOp::create(opBuilder, moduleOp.getLoc(), sharder.meshName,
+  mlir::sdy::MeshOp::create(opBuilder, moduleOp.getLoc(), sharder->meshName,
                             mlir::sdy::MeshAttr::get(&context, axes));
   return moduleOp;
 }
@@ -468,7 +537,7 @@ JitManager::createL2JitMetas(const llvm::SmallVector<uint64_t, 128> &key,
   auto moduleOp = kernelFunc->getParentOfType<mlir::ModuleOp>();
   moduleOp = annotateDeviceMeshInfo(moduleOp);
   KernelIOShardings ioShardings =
-      annotatePlan(kernelFunc, plan, sharder.meshName);
+      annotatePlan(kernelFunc, plan, sharder->meshName);
   // After the flow and the plan, which index the arguments before trimming.
   llvm::BitVector trimmedArgs =
       trimArgs(kernelFunc, l1->shapeArgInfoMap, ioShardings);
@@ -629,7 +698,7 @@ void JitManager::prepareInputBuffers(
       if (slot.bufferPtr == nullptr) {
         continue;
       }
-      auto devPos = getDevPosInMesh(devIdx, sharder.deviceMesh);
+      auto devPos = getDevPosInMesh(devIdx, sharder->deviceMesh);
       if (llvm::ArrayRef<int64_t>(slot.fullShape) !=
               llvm::ArrayRef<int64_t>(arg.shape) ||
           slot.slices != getShardSlices(arg.shape, sd[argIdx], devPos)) {
@@ -652,8 +721,8 @@ void JitManager::prepareInputBuffers(
   }
 
   // TODO: this should be parallelized
-  for (size_t devIdx = 0; devIdx < sharder.deviceCount; devIdx++) {
-    auto devPos = getDevPosInMesh(devIdx, sharder.deviceMesh);
+  for (size_t devIdx = 0; devIdx < sharder->deviceCount; devIdx++) {
+    auto devPos = getDevPosInMesh(devIdx, sharder->deviceMesh);
     for (unsigned argIdx = 0; argIdx < count; argIdx++) {
       const TensorDesc &arg = args[argIdx];
       // Only by-value arguments carry their value in `data`. A mapped scalar
@@ -723,7 +792,7 @@ void JitManager::manageOutBuffers(int inArgsCount,
 
   for (int devIdx = 0; devIdx < this->deviceManager.pjrtDevices_.size();
        devIdx++) {
-    auto devPos = getDevPosInMesh(devIdx, sharder.deviceMesh);
+    auto devPos = getDevPosInMesh(devIdx, sharder->deviceMesh);
     for (int argIdx = 0; argIdx < inArgsCount; argIdx++) {
       auto inputArg = inputArgs[argIdx];
       if (inputArg.isLiteral) {

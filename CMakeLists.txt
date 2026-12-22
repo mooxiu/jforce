@@ -123,6 +123,7 @@ add_subdirectory(src/tool)
 
 
 add_library(jit-code-executor SHARED 
+  src/runtime/sharding/calibration-reader.cpp
   src/runtime/sharding/sharder.cpp
   src/runtime/sharding/sharding-profile.cpp
   src/runtime/sharding/sharding-tuner.cpp
@@ -134,6 +135,7 @@ add_library(jit-code-executor SHARED
   src/runtime/device-manager.cpp
   src/runtime/jit-manager.cpp
   src/runtime/pipelines.cpp
+  src/runtime/pjrt-options.cpp
 )
 
 # already public in transforms
@@ -189,3 +191,24 @@ target_link_libraries(test-sharding PRIVATE
   MLIRIR
 )
 
+# Measures the machine for the sharding cost model (tools/calibrate), with
+# jforce's own environment and compile options.
+add_executable(jforce-calibrate
+  tools/calibrate/calibrate.cpp
+  src/runtime/pjrt-options.cpp
+)
+
+target_link_libraries(jforce-calibrate PRIVATE
+  xla_protos
+  nlohmann_json::nlohmann_json
+  ${CMAKE_DL_LIBS}
+)
+
+# Fits the calibration.json that jforce reads to what jforce-calibrate measured.
+add_executable(jforce-calibrate-fit
+  tools/calibrate/fit.cpp
+)
+
+target_link_libraries(jforce-calibrate-fit PRIVATE
+  nlohmann_json::nlohmann_json
+)

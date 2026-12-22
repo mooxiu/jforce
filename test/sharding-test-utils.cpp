@@ -297,8 +297,8 @@ LogicalResult checkStrategyGenerators(MLIRContext &ctx) {
   auto uneven = RankedTensorType::get({6, 4}, a.getElementType());
   auto x = RankedTensorType::get({16}, a.getElementType());
   auto dims = stablehlo::DotDimensionNumbersAttr::get(&ctx, {}, {}, {1}, {0});
-  if (getDotStrategies(a, b, dims, axes).size() != 9 ||
-      getDotStrategies(a, x, dims, axes).size() != 4 ||
+  if (getDotStrategies(a, b, dims, axes).size() != 16 ||
+      getDotStrategies(a, x, dims, axes).size() != 9 ||
       getEleBinaryOpStrategies(a, a, axes).size() != 9 ||
       getEleBinaryOpStrategies(scalar, scalar, axes).size() != 1 ||
       getEleBinaryOpStrategies(uneven, uneven, axes).size() != 9 ||
@@ -326,6 +326,14 @@ LogicalResult checkStrategyGenerators(MLIRContext &ctx) {
   return success();
 }
 
+// A made-up machine, slow enough that for the small tensors of the examples the
+// choice between repeating a matmul and communicating is not obvious: an 8x8x8
+// f64 matmul takes 102 us on one device, gathering its result 6 us.
+static const Calibration testCalibration = {
+    /*devices=*/{0, 1, 2, 3}, /*f64Flops=*/10,        /*f32Flops=*/20,
+    /*memoryBandwidth=*/100,  /*allGather=*/{1, 100}, /*allReduce=*/{1, 100},
+    /*allToAll=*/{1, 200}};
+
 LogicalResult checkTuner(llvm::StringRef example, func::FuncOp function,
                          llvm::ArrayRef<MeshAxis> axes) {
   using Clock = std::chrono::steady_clock;
@@ -336,7 +344,7 @@ LogicalResult checkTuner(llvm::StringRef example, func::FuncOp function,
 
   Graph graph = buildGraph(function);
   auto ilpStart = Clock::now();
-  auto plan = graph.tuneForTesting(axes);
+  auto plan = graph.tuneForTesting(axes, testCalibration);
   double ilpMs = elapsedMs(ilpStart);
   for (Operation *op : graph.opSet) {
     if (!plan.contains(op)) {
@@ -344,7 +352,7 @@ LogicalResult checkTuner(llvm::StringRef example, func::FuncOp function,
       return failure();
     }
   }
-  double ilpCost = getPlanCost(graph, plan);
+  double ilpCost = getPlanCost(graph, plan, testCalibration);
 
   // Same strategies and cost model as the ILP, evaluated on every combination.
   llvm::SmallVector<OperationChoices> choices;
@@ -361,9 +369,9 @@ LogicalResult checkTuner(llvm::StringRef example, func::FuncOp function,
         candidate[choices[i].operation] =
             choices[i].strategies[assignment[i]];
       }
-      best = std::min(best, getPlanCost(graph, candidate));
+      best = std::min(best, getPlanCost(graph, candidate, testCalibration));
     }
-    llvm::outs() << llvm::formatv("  {0,-10} cost {1,6} bytes, {2,6} plans, "
+    llvm::outs() << llvm::formatv("  {0,-10} cost {1,8:f2} us, {2,6} plans, "
                                   "{3,8:f2} ms\n",
                                   prune ? "pruned" : "exhaustive", best,
                                   assignments.size(), elapsedMs(start));
@@ -371,7 +379,7 @@ LogicalResult checkTuner(llvm::StringRef example, func::FuncOp function,
   };
 
   llvm::outs() << "=== " << example << " ===\n";
-  llvm::outs() << llvm::formatv("  {0,-10} cost {1,6} bytes, {2,6} plans, "
+  llvm::outs() << llvm::formatv("  {0,-10} cost {1,8:f2} us, {2,6} plans, "
                                 "{3,8:f2} ms\n",
                                 "ILP", ilpCost, 1, ilpMs);
   double total = countAssignments(choices);

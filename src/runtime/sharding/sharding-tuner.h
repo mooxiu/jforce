@@ -2,6 +2,7 @@
 #define SHARDING_TUNER_H
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "runtime/sharding/calibration-reader.h"
 #include "runtime/sharding/sharding-types.h"
 #include "stablehlo/dialect/StablehloOps.h"
 #include "llvm/ADT/ArrayRef.h"
@@ -9,8 +10,8 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include <map>
+#include <optional>
 #include <utility>
-#include <vector>
 
 using namespace mlir;
 
@@ -20,8 +21,8 @@ struct KernelFlow; // sharding-profile.h
 // The solution of the ILP for one kernel: the strategy chosen for each op.
 using ShardingPlan = llvm::DenseMap<Operation *, OpStrategy>;
 
-// Strategies of any dot_general (matmul, matrix-vector product, ...), each
-// using every mesh axis.
+// Strategies of any dot_general (matmul, matrix-vector product, ...): every
+// mesh axis splits one of its loops or is unused.
 // Returned shardings reference meshAxes; its storage must outlive them.
 llvm::SmallVector<OpStrategy>
 getDotStrategies(mlir::RankedTensorType lhsType,
@@ -74,7 +75,8 @@ struct Graph {
   // Solve the ILP over this graph alone, arguments replicated, and return the
   // chosen strategy of each op.
   // Returned shardings reference meshAxes; its storage must outlive them.
-  ShardingPlan tuneForTesting(llvm::ArrayRef<MeshAxis> meshAxes);
+  ShardingPlan tuneForTesting(llvm::ArrayRef<MeshAxis> meshAxes,
+                              const Calibration &calibration);
 };
 
 // One graph per kernel: every op before func.return and the edges between them.
@@ -82,9 +84,10 @@ struct Graph {
 Graph buildGraph(func::FuncOp kernel);
 
 // TEST ONLY: checks the result of tuneForTesting.
-// Objective value of a plan: sum of c_v over ops plus R_vu over edges.
+// Objective value of a plan, in us: sum of c_v over ops plus R_vu over edges.
 // The plan must contain every op of the graph.
-double getPlanCost(const Graph &graph, const ShardingPlan &plan);
+double getPlanCost(const Graph &graph, const ShardingPlan &plan,
+                   const Calibration &calibration);
 
 // The sharding of one kernel, the same for all its launches.
 struct KernelPlan {
@@ -98,6 +101,12 @@ struct KernelPlan {
 // The sharding plan for the whole kernel flow (the whole program).
 using ProgramPlan = std::map<KernelId, KernelPlan>;
 
+struct TunedProgram {
+  ProgramPlan plan;
+  // Predicted time (us) of all launches; 0 for the naive and shardy baselines.
+  double time;
+};
+
 // Generate a kernel sharding plan where every op, argument and output replicated.
 KernelPlan getDefaultReplicatedPlan(func::FuncOp kernel);
 
@@ -106,9 +115,14 @@ KernelPlan getDefaultReplicatedPlan(func::FuncOp kernel);
 // written back with L, and a kernel that needs another sharding reshards
 // inside, where it is counted. Arguments that receive the same array, in any
 // launch, share one L. Each kernel is weighted by how many times it runs.
+// The plan has the least predicted time (computation plus communication, by
+// `calibration`) among those whose arrays fit into `deviceMemory`, the bytes
+// one device can hold; nullopt if no plan fits.
 // Returned shardings reference meshAxes; its storage must outlive them.
-ProgramPlan tuneProgram(const KernelFlow &flow, MLIRContext &ctx,
-                        llvm::ArrayRef<MeshAxis> meshAxes);
+std::optional<TunedProgram>
+tuneProgram(const KernelFlow &flow, MLIRContext &ctx,
+            llvm::ArrayRef<MeshAxis> meshAxes, const Calibration &calibration,
+            double deviceMemory);
 
 // Annotate the kernel with its plan: a sharding constraint on every op result,
 // and the layout of every argument on the argument and its result. Shardy/XLA
