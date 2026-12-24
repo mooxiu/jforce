@@ -2571,88 +2571,7 @@ tryRaisingOpToStableHLO(Operation *op, IRMapping &mapping, OpBuilder &builder,
           rewriteLocation(storeOp.getLoc(), pc.options.strip_llvm_debuginfo),
           update, reverseDims);
 
-    if (pc.mask) {
-      Value mask = pc.mask;
-      affine::AffineValueMap maskMap = maps.lookup(mask);
-
-      // here this is a bit annoying but alignMemoryAccess expects non constant
-      // dims in its value maps. as such, we remove constant dims from the
-      // update and subsequent previous value as to use the storeValueMap.
-      // we will put these constant dims (size = 1) to the masked update
-      // afterwards.
-      SmallVector<unsigned> nonConstantDims;
-
-      ShapedType updateType = cast<ShapedType>(update.getType());
-      SmallVector<int64_t> updateShapeWithoutConstantDims;
-
-      for (auto [i, E] : llvm::enumerate(storeOp.getMap().getResults())) {
-        if (!E.isSymbolicOrConstant()) {
-          nonConstantDims.push_back(i);
-          updateShapeWithoutConstantDims.push_back(updateType.getShape()[i]);
-        }
-      }
-
-      affine::AffineValueMap storeValueMap(
-          storeOp.getMap().getSubMap(nonConstantDims), storeOp.getIndices());
-
-      SmallVector<int64_t> updateShape(updateType.getShape().begin(),
-                                       updateType.getShape().end());
-      Value prev = stablehlo::DynamicSliceOp::create(
-          builder,
-          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-          operand, startIndicesValues, updateShape);
-
-      Value updateWithoutConstantDims = stablehlo::ReshapeOp::create(
-          builder,
-          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-          updateType.clone(updateShapeWithoutConstantDims), update);
-      Value prevWithoutConstantDims = stablehlo::ReshapeOp::create(
-          builder,
-          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-          updateType.clone(updateShapeWithoutConstantDims), prev);
-
-      Value vals[] = {updateWithoutConstantDims, prevWithoutConstantDims};
-      affine::AffineValueMap dsts[] = {storeValueMap, storeValueMap};
-
-      // update what if cond has more ivs dependence than the update?
-      // or different?
-      storeValueMap = alignMemoryAccess(mask, maskMap, vals, dsts, builder, pc);
-
-      for (auto dim : storeValueMap.getOperands()) {
-        // This dim is present in the masked update and not in the stored
-        // dimensions.
-        if (!llvm::is_contained(storeOp.getIndices(), dim)) {
-          auto err = op->emitError(
-                         "masked affine.store is dependent on less dimensions "
-                         "than masked stored value:\n")
-                     << *op << "\n";
-          // for (auto iv : accessValueMap.getOperands()) {
-          //   printAsOperand(err, iv, OpPrintingFlags());
-          //   err << ", ";
-          // }
-          err << ": ";
-          // err << accessValueMap.getAffineMap() << "\n";
-          // for (auto iv : storeValueMap.getOperands()) {
-          //   printAsOperand(err, iv, OpPrintingFlags());
-          //   err << ", ";
-          // }
-          err << ": ";
-          // err << storeValueMap.getAffineMap();
-          return err;
-        }
-      }
-
-      Value maskedUpdate = stablehlo::SelectOp::create(
-          builder,
-          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo), mask,
-          vals[0], vals[1]);
-
-      update = stablehlo::ReshapeOp::create(
-          builder,
-          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-          updateType, maskedUpdate);
-    }
-
+    // Before the mask: startIndicesValues are positions in the padded operand.
     if (needPad) {
       auto elemType =
           cast<RankedTensorType>(operand.getType()).getElementType();
@@ -2701,6 +2620,105 @@ tryRaisingOpToStableHLO(Operation *op, IRMapping &mapping, OpBuilder &builder,
             cast<RankedTensorType>(operand.getType()).clone(paddedShape),
             operand, padVal, padLow, padHigh, interior);
       }
+    }
+
+    if (pc.mask) {
+      Value mask = pc.mask;
+      affine::AffineValueMap maskMap = maps.lookup(mask);
+
+      // here this is a bit annoying but alignMemoryAccess expects non constant
+      // dims in its value maps. as such, we remove constant dims from the
+      // update and subsequent previous value as to use the storeValueMap.
+      // we will put these constant dims (size = 1) to the masked update
+      // afterwards.
+      SmallVector<unsigned> nonConstantDims;
+
+      ShapedType updateType = cast<ShapedType>(update.getType());
+      SmallVector<int64_t> updateShapeWithoutConstantDims;
+
+      for (auto [i, E] :
+           llvm::enumerate(accessValueMap.getAffineMap().getResults())) {
+        if (!E.isSymbolicOrConstant()) {
+          nonConstantDims.push_back(i);
+          updateShapeWithoutConstantDims.push_back(updateType.getShape()[i]);
+        }
+      }
+
+      affine::AffineValueMap storeValueMap(
+          accessValueMap.getAffineMap().getSubMap(nonConstantDims),
+          accessValueMap.getOperands());
+
+      SmallVector<int64_t> updateShape(updateType.getShape().begin(),
+                                       updateType.getShape().end());
+      Value prev = stablehlo::DynamicSliceOp::create(
+          builder,
+          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
+          operand, startIndicesValues, updateShape);
+
+      Value updateWithoutConstantDims = stablehlo::ReshapeOp::create(
+          builder,
+          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
+          updateType.clone(updateShapeWithoutConstantDims), update);
+      Value prevWithoutConstantDims = stablehlo::ReshapeOp::create(
+          builder,
+          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
+          updateType.clone(updateShapeWithoutConstantDims), prev);
+
+      Value vals[] = {updateWithoutConstantDims, prevWithoutConstantDims};
+      affine::AffineValueMap dsts[] = {storeValueMap, storeValueMap};
+
+      // update what if cond has more ivs dependence than the update?
+      // or different?
+      storeValueMap = alignMemoryAccess(mask, maskMap, vals, dsts, builder, pc);
+
+      for (auto dim : storeValueMap.getOperands()) {
+        // This dim is present in the masked update and not in the stored
+        // dimensions.
+        if (!llvm::is_contained(accessValueMap.getOperands(), dim)) {
+          auto err = op->emitError(
+                         "masked affine.store is dependent on less dimensions "
+                         "than masked stored value:\n")
+                     << *op << "\n";
+          // for (auto iv : accessValueMap.getOperands()) {
+          //   printAsOperand(err, iv, OpPrintingFlags());
+          //   err << ", ";
+          // }
+          err << ": ";
+          // err << accessValueMap.getAffineMap() << "\n";
+          // for (auto iv : storeValueMap.getOperands()) {
+          //   printAsOperand(err, iv, OpPrintingFlags());
+          //   err << ", ";
+          // }
+          err << ": ";
+          // err << storeValueMap.getAffineMap();
+          return err;
+        }
+      }
+
+      Value maskedUpdate = stablehlo::SelectOp::create(
+          builder,
+          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo), mask,
+          vals[0], vals[1]);
+
+      // Its dims are in the order of storeValueMap, that is the ivs of the mask
+      // first. Put them back in the order of the stored array.
+      SmallVector<int64_t> permutation;
+      for (unsigned dim : nonConstantDims) {
+        Value iv = getIVForExpr(accessValueMap,
+                                accessValueMap.getAffineMap().getResult(dim));
+        permutation.push_back(
+            llvm::find(storeValueMap.getOperands(), iv) -
+            storeValueMap.getOperands().begin());
+      }
+      maskedUpdate = stablehlo::TransposeOp::create(
+          builder,
+          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
+          maskedUpdate, permutation);
+
+      update = stablehlo::ReshapeOp::create(
+          builder,
+          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
+          updateType, maskedUpdate);
     }
 
     auto newOperand = stablehlo::DynamicUpdateSliceOp::create(
