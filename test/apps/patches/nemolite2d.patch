@@ -1,297 +1,154 @@
---- a/namelist
-+++ b/namelist
-@@ -1,15 +1,15 @@
- !-----------------------------------------------------------------------
- &namctl     !   parameters for a example setup
- !-----------------------------------------------------------------------
--   jpiglo      =     130               !  number of columns of model grid
--   jpjglo      =     130               !  number of rows of model grid
-+   jpiglo      =      26   !  number of columns of model grid
-+   jpjglo      =      20   !  number of rows of model grid
-    jphgr_msh   =       1               !  type of grid (0: read in a data file; 1: setup with following parameters)
-    dx          =    1000.0             !  grid size in x direction (m)
-    dy          =    1000.0             !  grid size in y direction (m)
-    dep_const   =     100.0             !  constant depth (m)
-    nit000      =       1               !  first time step
--   nitend      =    5000               !43200               !  end time step
--   irecord     =    6000               ! 180               !  intervals to save results
-+   nitend = 12
-+   irecord     =    11000               ! 180               !  intervals to save results
-    rdt         =      20.0             !  size of time step (second) 
-    cbfr        =       0.00015          !  bottom friction coefficeint
-    visc        =       0.1             !  horizontal kinematic viscosity coefficient 
 --- a/nemolite2d.f90
 +++ b/nemolite2d.f90
-@@ -71,12 +71,17 @@
+@@ -71,13 +71,17 @@
           call timer_start(idxt, label='Time-stepping', &
                            num_repeats=INT(nitend-nit000+1,8))
  
-+!$omp target data map(tofrom: e1t, e2t, e1u, e2u, e1f, e2f, e1v, e2v, &
-+!$omp   e12t, e12u, e12v, gphiu, gphiv, gphif, xt, yt, &
-+!$omp   ht, hu, hv, hf, sshn, sshn_u, sshn_v, ssha, &
-+!$omp   ssha_u, ssha_v, un, vn, ua, va, pt)
++!$omp target data map(tofrom: sshn, sshn_u, sshn_v, ssha, ssha_u, ssha_v, un, vn, ua, va) &
++!$omp   map(to: e1t, e2t, e1u, e2u, e1v, e2v, e12t, e12u, e12v, gphiu, gphiv, ht, hu, hv, pt)
           !! time stepping 
           DO istp = nit000, nitend, 1
++           ! Do not time the first step, a JIT compiler compiles the kernels there.
++           IF (istp == nit000 + 1) call timer_start(idxt, num_repeats=INT(nitend-nit000,8))
             !print*, 'istp == ', istp
             CALL step
           END DO
- 
-+!$omp end target data
+-
           call timer_stop(idxt)
++!$omp end target data
  
           ! Compute and output some checksums for error checking
-@@ -394,23 +399,44 @@
- 
-           rtime = REAL(istp, wp) * rdt
- 
--          CALL continuity
--          CALL momentum
--          CALL bc(rtime)  ! open and solid boundary condition
--          CALL next
-+          CALL continuity(jpi, jpj, rdt, e12t, hu, hv, sshn, sshn_u, &
-+            sshn_v, ssha, un, vn)
-+          CALL momentum(jpi, jpj, rdt, visc, cbfr, e1t, e2t, e1u, &
-+            e2u, e1v, e2v, e12u, e12v, gphiu, gphiv, ht, &
-+            hu, hv, sshn, sshn_u, sshn_v, ssha_u, ssha_v, un, &
-+            vn, ua, va, pt)
-+          CALL bc(rtime, jpi, jpj, hu, hv, sshn_u, sshn_v, ssha, &
-+            ua, va, pt)  ! open and solid boundary condition
-+          CALL next(jpi, jpj, e12t, e12u, e12v, sshn, sshn_u, sshn_v, &
-+            ssha, un, vn, ua, va, pt)
-           IF(MOD(istp, irecord) == 0)  CALL output
- 
-         END SUBROUTINE step
- 
- !+++++++++++++++++++++++++++++++++++
- 
--        SUBROUTINE continuity
-+        SUBROUTINE continuity(jpi, jpj, rdt, e12t, hu, hv, sshn, sshn_u, &
-+            sshn_v, ssha, un, vn)
-           implicit none
-+          INTEGER :: jpi, jpj, ji, jj
-+          REAL(wp) :: rtmp1, rtmp2, rtmp3, rtmp4
-+          REAL(wp) :: rdt
-+          REAL(wp) :: e12t(jpi,jpj)
-+          REAL(wp) :: hu(0:jpi,jpj)
-+          REAL(wp) :: hv(jpi,0:jpj)
-+          REAL(wp) :: sshn(jpi,jpj)
-+          REAL(wp) :: sshn_u(0:jpi,jpj)
-+          REAL(wp) :: sshn_v(jpi,0:jpj)
-+          REAL(wp) :: ssha(jpi,jpj)
-+          REAL(wp) :: un(0:jpi,jpj)
-+          REAL(wp) :: vn(jpi,0:jpj)
-           integer :: idxt
- 
+          call model_write_log("('ua checksum = ',E16.8)", &
+@@ -411,6 +415,7 @@
            call timer_start(idxt, label='Continuity')
  
  !kernel continuity
-+!$omp target teams distribute parallel do collapse(2) &
-+!$omp private(rtmp1, rtmp2, rtmp3, rtmp4)
++!$omp target teams distribute parallel do collapse(2) private(rtmp1, rtmp2, rtmp3, rtmp4)
            DO jj = 1, jpj
              DO ji = 1, jpi
                rtmp1 = (sshn_u(ji  ,jj  ) + hu(ji  ,jj  )) * un(ji  ,jj  )
-@@ -428,8 +454,39 @@
- 
- !+++++++++++++++++++++++++++++++++++
-  
--        SUBROUTINE momentum
-+        SUBROUTINE momentum(jpi, jpj, rdt, visc, cbfr, e1t, e2t, e1u, &
-+            e2u, e1v, e2v, e12u, e12v, gphiu, gphiv, ht, &
-+            hu, hv, sshn, sshn_u, sshn_v, ssha_u, ssha_v, un, &
-+            vn, ua, va, pt)
-           implicit none
-+          INTEGER :: jpi, jpj, ji, jj
-+          REAL(wp) :: rtmp1, rtmp2, rtmp3, rtmp4
-+          REAL(wp) :: rdt
-+          REAL(wp) :: visc
-+          REAL(wp) :: cbfr
-+          REAL(wp) :: e1t(jpi,jpj)
-+          REAL(wp) :: e2t(jpi,jpj)
-+          REAL(wp) :: e1u(0:jpi,jpj)
-+          REAL(wp) :: e2u(0:jpi,jpj)
-+          REAL(wp) :: e1v(jpi,0:jpj)
-+          REAL(wp) :: e2v(jpi,0:jpj)
-+          REAL(wp) :: e12u(0:jpi,jpj)
-+          REAL(wp) :: e12v(jpi,0:jpj)
-+          REAL(wp) :: gphiu(0:jpi,jpj)
-+          REAL(wp) :: gphiv(jpi,0:jpj)
-+          REAL(wp) :: ht(jpi,jpj)
-+          REAL(wp) :: hu(0:jpi,jpj)
-+          REAL(wp) :: hv(jpi,0:jpj)
-+          REAL(wp) :: sshn(jpi,jpj)
-+          REAL(wp) :: sshn_u(0:jpi,jpj)
-+          REAL(wp) :: sshn_v(jpi,0:jpj)
-+          REAL(wp) :: ssha_u(0:jpi,jpj)
-+          REAL(wp) :: ssha_v(jpi,0:jpj)
-+          REAL(wp) :: un(0:jpi,jpj)
-+          REAL(wp) :: vn(jpi,0:jpj)
-+          REAL(wp) :: ua(0:jpi,jpj)
-+          REAL(wp) :: va(jpi,0:jpj)
-+          INTEGER :: pt(0:jpi+1,0:jpj+1)
-           REAL(wp) :: u_e, u_w
-           REAL(wp) :: v_s, v_n
-           REAL(wp) :: v_sc, v_nc, u_ec, u_wc
-@@ -445,6 +502,10 @@
+@@ -445,6 +450,9 @@
            call timer_start(idxt, label='Momentum')
  
            ! u equation
 +!$omp target teams distribute parallel do collapse(2) &
-+!$omp private(adv, cor, depe, depn, deps, depw, dudx_e, dudx_w, &
-+!$omp dudy_n, dudy_s, hpg, u_e, u_w, uu_e, uu_n, uu_s, &
-+!$omp uu_w, v_n, v_nc, v_s, v_sc, vis)
++!$omp   private(u_e, u_w, v_s, v_n, v_sc, v_nc, u_ec, u_wc, uu_e, uu_w, uu_s, uu_n, vv_e, vv_w, vv_s, vv_n) &
++!$omp   private(depe, depw, deps, depn, dudx_e, dudy_n, dvdx_e, dvdy_n, dudx_w, dudy_s, dvdx_w, dvdy_s, adv, vis, hpg, cor)
            DO jj = 1, jpj
            DO ji = 1, jpi-1
  
-@@ -534,6 +595,10 @@
+@@ -534,6 +542,9 @@
            END DO
  
            ! v equation
 +!$omp target teams distribute parallel do collapse(2) &
-+!$omp private(adv, cor, depe, depn, deps, depw, dvdx_e, dvdx_w, &
-+!$omp dvdy_n, dvdy_s, hpg, u_e, u_ec, u_w, u_wc, v_n, &
-+!$omp v_s, vis, vv_e, vv_n, vv_s, vv_w)
++!$omp   private(u_e, u_w, v_s, v_n, v_sc, v_nc, u_ec, u_wc, uu_e, uu_w, uu_s, uu_n, vv_e, vv_w, vv_s, vv_n) &
++!$omp   private(depe, depw, deps, depn, dudx_e, dudy_n, dvdx_e, dvdy_n, dudx_w, dudy_s, dvdx_w, dvdy_s, adv, vis, hpg, cor)
            DO jj = 1, jpj-1
            DO ji = 1, jpi
  
-@@ -632,8 +697,19 @@
- 
- !+++++++++++++++++++++++++++++++++++
- 
--        SUBROUTINE bc(rtime)
-+        SUBROUTINE bc(rtime, jpi, jpj, hu, hv, sshn_u, sshn_v, ssha, &
-+            ua, va, pt)
-           implicit none
-+          INTEGER :: jpi, jpj, ji, jj
-+          REAL(wp) :: rtmp1, rtmp2, rtmp3, rtmp4
-+          REAL(wp) :: hu(0:jpi,jpj)
-+          REAL(wp) :: hv(jpi,0:jpj)
-+          REAL(wp) :: sshn_u(0:jpi,jpj)
-+          REAL(wp) :: sshn_v(jpi,0:jpj)
-+          REAL(wp) :: ssha(jpi,jpj)
-+          REAL(wp) :: ua(0:jpi,jpj)
-+          REAL(wp) :: va(jpi,0:jpj)
-+          INTEGER :: pt(0:jpi+1,0:jpj+1)
-           REAL(wp), INTENT(IN) :: rtime
-           REAL(wp) :: amp_tide, omega_tide
-           INTEGER :: jiu, jiv
-@@ -646,6 +722,7 @@
+@@ -646,6 +657,7 @@
  !kernel ssh clamped obc
              amp_tide   = 0.2_wp
              omega_tide = 2.0_wp * 3.14159_wp / (12.42_wp * 3600._wp)
-+!$omp target teams distribute parallel do collapse(2)
++!$omp target teams distribute parallel do collapse(2) private(jiu, jiv)
              DO jj = 1, jpj  
                DO ji = 1, jpi 
                  IF(pt(ji,jj) <= 0) CYCLE
-@@ -664,6 +741,7 @@
+@@ -664,6 +676,7 @@
  
  
  ! kernel"solid boundary conditions for u-velocity" 
-+!$omp target teams distribute parallel do collapse(2)
++!$omp target teams distribute parallel do collapse(2) private(jiu, jiv)
              DO jj = 1, jpj
                DO ji = 0, jpi
                  IF(pt(ji,jj) * pt(ji+1,jj) == 0) ua(ji,jj) = 0._wp
-@@ -672,6 +750,7 @@
+@@ -672,6 +685,7 @@
  !end kernel "solid boundary conditions for u-velocity" 
  
  !kernel "solid boundary conditions for v-velocity" 
-+!$omp target teams distribute parallel do collapse(2)
++!$omp target teams distribute parallel do collapse(2) private(jiu, jiv)
              DO jj = 0, jpj
                DO ji = 1, jpi
                  IF(pt(ji,jj) * pt(ji,jj+1) == 0) va(ji,jj) = 0._wp
-@@ -686,6 +765,8 @@
+@@ -686,6 +700,7 @@
  
  
  ! kernel Flather u 
-+!$omp target teams distribute parallel do collapse(2) &
-+!$omp private(jiu)
++!$omp target teams distribute parallel do collapse(2) private(jiu, jiv)
              DO jj = 1, jpj
                DO ji = 0, jpi  
                  IF(pt(ji,jj) + pt(ji+1,jj) <= -1) CYCLE                         ! not in the domain
-@@ -701,6 +782,8 @@
+@@ -701,6 +716,7 @@
  !end kernel flather u .
  
  !kernel Flather v 
-+!$omp target teams distribute parallel do collapse(2) &
-+!$omp private(jiv)
++!$omp target teams distribute parallel do collapse(2) private(jiu, jiv)
              DO jj = 0, jpj
                DO ji = 1, jpi
                  IF(pt(ji,jj) + pt(ji,jj+1) <= -1) CYCLE                         ! not in the domain
-@@ -722,14 +805,30 @@
- !+++++++++++++++++++++++++++++++++++
- 
- 
--        SUBROUTINE next
-+        SUBROUTINE next(jpi, jpj, e12t, e12u, e12v, sshn, sshn_u, sshn_v, &
-+            ssha, un, vn, ua, va, pt)
-           implicit none
-+          INTEGER :: jpi, jpj, ji, jj
-+          REAL(wp) :: rtmp1, rtmp2, rtmp3, rtmp4
-+          REAL(wp) :: e12t(jpi,jpj)
-+          REAL(wp) :: e12u(0:jpi,jpj)
-+          REAL(wp) :: e12v(jpi,0:jpj)
-+          REAL(wp) :: sshn(jpi,jpj)
-+          REAL(wp) :: sshn_u(0:jpi,jpj)
-+          REAL(wp) :: sshn_v(jpi,0:jpj)
-+          REAL(wp) :: ssha(jpi,jpj)
-+          REAL(wp) :: un(0:jpi,jpj)
-+          REAL(wp) :: vn(jpi,0:jpj)
-+          REAL(wp) :: ua(0:jpi,jpj)
-+          REAL(wp) :: va(jpi,0:jpj)
-+          INTEGER :: pt(0:jpi+1,0:jpj+1)
-           integer :: idxt
-           ! update the now-velocity and ssh
- 
+@@ -730,6 +746,7 @@
            call timer_start(idxt, label='Next')
  
  ! kernel  un updating
-+!$omp target teams distribute parallel do collapse(2)
++!$omp target teams distribute parallel do collapse(2) private(rtmp1)
            DO jj = 1, jpj
              DO ji = 0, jpi
                un(ji,jj)   = ua(ji,jj)
-@@ -738,6 +837,7 @@
+@@ -738,6 +755,7 @@
  ! end of kernel sshn_u updating.
  
  ! kernel vn updating
-+!$omp target teams distribute parallel do collapse(2)
++!$omp target teams distribute parallel do collapse(2) private(rtmp1)
            DO jj = 0, jpj
              DO ji = 1, jpi
                vn(ji,jj)   = va(ji,jj)
-@@ -746,6 +846,7 @@
+@@ -746,6 +764,7 @@
  ! end kernel vn updating.
  
  ! kernel sshn updating
-+!$omp target teams distribute parallel do collapse(2)
++!$omp target teams distribute parallel do collapse(2) private(rtmp1)
            DO jj = 1, jpj
              DO ji = 1, jpi
                sshn(ji,jj) = ssha(ji,jj)
-@@ -754,6 +855,8 @@
+@@ -754,6 +773,7 @@
  ! end kernel sshn_u updating.
  
  ! kernel sshn_u updating
-+!$omp target teams distribute parallel do collapse(2) &
-+!$omp private(rtmp1)
++!$omp target teams distribute parallel do collapse(2) private(rtmp1)
            DO jj = 1, jpj
              DO ji = 0, jpi
                IF(pt(ji,jj) + pt(ji+1,jj) <= 0)  CYCLE                              !jump over non-computational domain
-@@ -770,6 +873,8 @@
+@@ -770,6 +790,7 @@
  ! end kernel sshn_u updating.
  
  ! kernel: sshn_v updating
-+!$omp target teams distribute parallel do collapse(2) &
-+!$omp private(rtmp1)
++!$omp target teams distribute parallel do collapse(2) private(rtmp1)
            DO jj = 0, jpj
              DO ji = 1, jpi
                IF(pt(ji,jj) + pt(ji,jj+1) <= 0)  CYCLE                              !jump over non-computational domain
 --- a/stubs.f90
 +++ b/stubs.f90
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,35 @@
++! Replaces the dl_timer and dl_esm_inf libraries.
 +module dl_timer
++  integer(8), save :: t0 = 0
 +contains
 +  subroutine timer_init(); end subroutine
++  ! prints the wall time of the time-stepping, the only timer with num_repeats
 +  subroutine timer_start(i, label, num_repeats)
 +    integer :: i; character(*), optional :: label; integer(8), optional :: num_repeats
++    i = 0
++    if (present(num_repeats)) then
++      i = 1; call system_clock(t0)
++    end if
 +  end subroutine
-+  subroutine timer_stop(i); integer :: i; end subroutine
++  subroutine timer_stop(i)
++    integer :: i; integer(8) :: t1, rate
++    if (i /= 1) return
++    call system_clock(t1, rate)
++    print *, 'Time-stepping seconds', real(t1 - t0, 8) / rate
++  end subroutine
 +  subroutine timer_report(); end subroutine
 +end module
 +module field_mod

@@ -1,24 +1,17 @@
 --- a/seismic_CPML_2D_isotropic_second_order.f90
 +++ b/seismic_CPML_2D_isotropic_second_order.f90
-@@ -157,7 +157,7 @@
-   double precision, parameter :: density = 2800.d0
- 
- ! total number of time steps
--  integer, parameter :: NSTEP = 2000
-+  integer, parameter :: NSTEP = 300
- 
- ! time step in seconds
-   double precision, parameter :: DELTAT = 2.d-3
-@@ -259,7 +259,7 @@
+@@ -258,8 +258,9 @@
+   double precision, dimension(NSTEP,NREC) :: sisvx,sisvy
  
    integer :: i,j,it,irec
++  integer(8) :: count0, count1, count_rate
  
 -  double precision :: Courant_number,velocnorm
 +  double precision :: Courant_number,velocnorm,e
  
  !---
  !--- program starts here
-@@ -547,12 +547,17 @@
+@@ -547,12 +548,19 @@
  !---  beginning of time loop
  !---
  
@@ -26,6 +19,8 @@
 +!$omp   map(tofrom: memory_dvx_dx,memory_dvx_dy,memory_dvy_dx,memory_dvy_dy,memory_dsigma_xx_dx,memory_dsigma_yy_dy, &
 +!$omp   memory_dsigma_xy_dx,memory_dsigma_xy_dy) map(to: lambda,mu,rho,a_x,b_x,K_x,a_x_half,b_x_half,K_x_half,a_y,b_y,K_y,a_y_half,b_y_half,K_y_half,ix_rec,iy_rec)
    do it = 1,NSTEP
++    ! Do not time the first steps, a JIT compiler compiles the kernels there.
++    if (it == 6) call system_clock(count0)
  
  !------------------------------------------------------------
  ! compute stress sigma and update memory variables for C-PML
@@ -36,7 +31,7 @@
    do j = 2,NY
      do i = 1,NX-1
  
-@@ -579,6 +584,8 @@
+@@ -579,6 +587,8 @@
      enddo
    enddo
  
@@ -45,7 +40,7 @@
    do j = 1,NY-1
      do i = 2,NX
  
-@@ -603,6 +610,8 @@
+@@ -603,6 +613,8 @@
  ! compute velocity and update memory variables for C-PML
  !--------------------------------------------------------
  
@@ -54,7 +49,7 @@
    do j = 2,NY
      do i = 2,NX
  
-@@ -620,6 +629,8 @@
+@@ -620,6 +632,8 @@
      enddo
    enddo
  
@@ -63,43 +58,52 @@
    do j = 1,NY-1
      do i = 1,NX-1
  
-@@ -657,16 +668,22 @@
-   force_y = cos(ANGLE_FORCE * DEGREES_TO_RADIANS) * source_term
+@@ -660,26 +674,33 @@
+   i = ISOURCE
+   j = JSOURCE
  
- ! define location of the source
--  i = ISOURCE
--  j = JSOURCE
-+!$omp target teams distribute parallel do collapse(2) private(rho_half_x_half_y)
-+  do j = 1,NY-1
-+  do i = 1,NX-1
-+  if (i == ISOURCE .and. j == JSOURCE) then
- 
++!$omp target
++
  ! interpolate density at the right location in the staggered grid cell
    rho_half_x_half_y = 0.25d0 * (rho(i,j) + rho(i+1,j) + rho(i+1,j+1) + rho(i,j+1))
  
    vx(i,j) = vx(i,j) + force_x * DELTAT / rho(i,j)
    vy(i,j) = vy(i,j) + force_y * DELTAT / rho_half_x_half_y
-+  endif
-+  enddo
-+  enddo
++!$omp end target
  
  ! Dirichlet conditions (rigid boundaries) on the edges or at the bottom of the PML layers
-+!$omp target teams workdistribute
-   vx(1,:) = ZERO
-   vx(NX,:) = ZERO
- 
-@@ -678,8 +695,10 @@
- 
-   vy(:,1) = ZERO
-   vy(:,NY) = ZERO
-+!$omp end target teams workdistribute
+-  vx(1,:) = ZERO
+-  vx(NX,:) = ZERO
+-
+-  vx(:,1) = ZERO
+-  vx(:,NY) = ZERO
+-
+-  vy(1,:) = ZERO
+-  vy(NX,:) = ZERO
+-
+-  vy(:,1) = ZERO
+-  vy(:,NY) = ZERO
++!$omp target teams distribute parallel do
++  do j = 1,NY
++    vx(1,j) = ZERO
++    vx(NX,j) = ZERO
++    vy(1,j) = ZERO
++    vy(NX,j) = ZERO
++  enddo
++!$omp target teams distribute parallel do
++  do i = 1,NX
++    vx(i,1) = ZERO
++    vx(i,NY) = ZERO
++    vy(i,1) = ZERO
++    vy(i,NY) = ZERO
++  enddo
  
  ! store seismograms
 +!$omp target teams distribute parallel do
    do irec = 1,NREC
      sisvx(it,irec) = vx(ix_rec(irec),iy_rec(irec))
      sisvy(it,irec) = vy(ix_rec(irec),iy_rec(irec))
-@@ -691,15 +710,20 @@
+@@ -691,15 +712,20 @@
  ! in principle we should use rho_half_x_half_y instead of rho for vy
  ! in order to interpolate density at the right location in the staggered grid cell
  ! but in a homogeneous medium we can safely ignore it
@@ -111,7 +115,7 @@
 +!$omp target teams distribute parallel do collapse(2) reduction(+:e)
 +  do j = NPOINTS_PML+1, NY-NPOINTS_PML
 +    do i = NPOINTS_PML+1, NX-NPOINTS_PML
-+      e = e + rho(i,j)*(vx(i,j)*vx(i,j) + vy(i,j)*vy(i,j))
++      e = e + rho(i,j)*(vx(i,j)**2 + vy(i,j)**2)
 +    enddo
 +  enddo
 +  total_energy_kinetic(it) = 0.5d0 * e
@@ -125,7 +129,7 @@
    do j = NPOINTS_PML+1, NY-NPOINTS_PML
      do i = NPOINTS_PML+1, NX-NPOINTS_PML
        epsilon_xx = ((lambda(i,j) + 2.d0*mu(i,j)) * sigma_xx(i,j) - lambda(i,j) * &
-@@ -707,15 +731,17 @@
+@@ -707,15 +733,17 @@
        epsilon_yy = ((lambda(i,j) + 2.d0*mu(i,j)) * sigma_yy(i,j) - lambda(i,j) * &
          sigma_xx(i,j)) / (4.d0 * mu(i,j) * (lambda(i,j) + mu(i,j)))
        epsilon_xy = sigma_xy(i,j) / (2.d0 * mu(i,j))
@@ -144,7 +148,7 @@
      velocnorm = maxval(sqrt(vx**2 + vy**2))
      print *,'Time step # ',it,' out of ',NSTEP
      print *,'Time: ',sngl((it-1)*DELTAT),' seconds'
-@@ -725,14 +751,14 @@
+@@ -725,14 +753,16 @@
  ! check stability of the code, exit if unstable
      if (velocnorm > STABILITY_THRESHOLD) stop 'code became unstable and blew up'
  
@@ -156,7 +160,9 @@
    endif
  
    enddo   ! end of time loop
++  call system_clock(count1, count_rate)
 +!$omp end target data
++  print *, 'Seconds of steps 6 to', NSTEP, dble(count1 - count0) / count_rate
 +  open(unit=77,file='dump.bin',access='stream',status='replace')
 +  write(77) vx,vy,sigma_xx,sigma_yy,sigma_xy,sisvx,sisvy,total_energy_kinetic,total_energy_potential
 +  close(77)

@@ -108,6 +108,59 @@
  
  END SUBROUTINE build_field
  
+--- a/diffuse.f90
++++ b/diffuse.f90
+@@ -28,7 +28,7 @@
+ 
+   IMPLICIT NONE
+ 
+-  INTEGER         :: loc(1)
++  INTEGER         :: loc(1),t
+   REAL(KIND=8)    :: timer,timerstart,wall_clock,step_clock
+ 
+   REAL(KIND=8)    :: grind_time,cells,rstep
+@@ -36,6 +36,30 @@
+   REAL(KIND=8)    :: first_step,second_step
+   REAL(KIND=8)    :: kernel_total,totals(parallel%max_task)
+ 
++  ! Keep the fields on the device
++  DO t=1,tiles_per_task
++    CALL map_field(chunk%tiles(t)%field%density, SIZE(chunk%tiles(t)%field%density))
++    CALL map_field(chunk%tiles(t)%field%energy0, SIZE(chunk%tiles(t)%field%energy0))
++    CALL map_field(chunk%tiles(t)%field%energy1, SIZE(chunk%tiles(t)%field%energy1))
++    CALL map_field(chunk%tiles(t)%field%u, SIZE(chunk%tiles(t)%field%u))
++    CALL map_field(chunk%tiles(t)%field%u0, SIZE(chunk%tiles(t)%field%u0))
++    CALL map_field(chunk%tiles(t)%field%vector_p, SIZE(chunk%tiles(t)%field%vector_p))
++    CALL map_field(chunk%tiles(t)%field%vector_r, SIZE(chunk%tiles(t)%field%vector_r))
++    CALL map_field(chunk%tiles(t)%field%vector_r_store, SIZE(chunk%tiles(t)%field%vector_r_store))
++    CALL map_field(chunk%tiles(t)%field%vector_Mi, SIZE(chunk%tiles(t)%field%vector_Mi))
++    CALL map_field(chunk%tiles(t)%field%vector_w, SIZE(chunk%tiles(t)%field%vector_w))
++    CALL map_field(chunk%tiles(t)%field%vector_z, SIZE(chunk%tiles(t)%field%vector_z))
++    CALL map_field(chunk%tiles(t)%field%vector_utemp, SIZE(chunk%tiles(t)%field%vector_utemp))
++    CALL map_field(chunk%tiles(t)%field%vector_rtemp, SIZE(chunk%tiles(t)%field%vector_rtemp))
++    CALL map_field(chunk%tiles(t)%field%vector_Di, SIZE(chunk%tiles(t)%field%vector_Di))
++    CALL map_field(chunk%tiles(t)%field%vector_Kx, SIZE(chunk%tiles(t)%field%vector_Kx))
++    CALL map_field(chunk%tiles(t)%field%vector_Ky, SIZE(chunk%tiles(t)%field%vector_Ky))
++    CALL map_field(chunk%tiles(t)%field%vector_sd, SIZE(chunk%tiles(t)%field%vector_sd))
++    CALL map_field(chunk%tiles(t)%field%tri_cp, SIZE(chunk%tiles(t)%field%tri_cp))
++    CALL map_field(chunk%tiles(t)%field%tri_bfp, SIZE(chunk%tiles(t)%field%tri_bfp))
++    CALL map_field(chunk%tiles(t)%field%volume, SIZE(chunk%tiles(t)%field%volume))
++  ENDDO
++
+   timerstart = timer()
+ 
+   second_step=0.0 ! In order to prevent unused error
+@@ -165,3 +189,10 @@
+   CALL tea_finalize
+ 
+ END SUBROUTINE diffuse
++
++SUBROUTINE map_field(a, n)
++  IMPLICIT NONE
++  INTEGER      :: n
++  REAL(KIND=8) :: a(n)
++!$OMP TARGET ENTER DATA MAP(TO: a)
++END SUBROUTINE map_field
 --- a/field_summary.f90
 +++ b/field_summary.f90
 @@ -56,8 +56,8 @@
@@ -1822,39 +1875,6 @@
    ENDIF
  
    IF(profiler_on) profiler%set_field=profiler%set_field+(timer()-kernel_time)
---- a/tea.in
-+++ b/tea.in
-@@ -2,25 +2,16 @@
- state 1 density=100.0 energy=0.0001
- state 2 density=0.1 energy=25.0 geometry=rectangle xmin=0.0 xmax=1.0 ymin=1.0 ymax=2.0
- state 3 density=0.1 energy=0.1 geometry=rectangle xmin=1.0 xmax=6.0 ymin=1.0 ymax=2.0
--state 4 density=0.1 energy=0.1 geometry=rectangle xmin=5.0 xmax=6.0 ymin=1.0 ymax=8.0
--state 5 density=0.1 energy=0.1 geometry=rectangle xmin=5.0 xmax=10.0 ymin=7.0 ymax=8.0
--
--x_cells=1000
--y_cells=1000
--
-+x_cells=30
-+y_cells=24
- xmin=0.0
- ymin=0.0
- xmax=10.0
- ymax=10.0
--
- initial_timestep=0.004
--end_step=10
--
--tl_max_iters=10000
--test_problem 4
--tl_use_ppcg
-+end_step=2
-+tl_max_iters=1000
-+tl_use_cg
- tl_eps=1.0e-15
- tl_preconditioner_type=none
--halo_depth=2
--
- *endtea
 --- a/tea_leaf.f90
 +++ b/tea_leaf.f90
 @@ -42,7 +42,7 @@

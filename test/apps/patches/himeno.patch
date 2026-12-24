@@ -1,105 +1,62 @@
 --- a/himenoBMTxp.f90
 +++ b/himenoBMTxp.f90
-@@ -66,6 +66,10 @@
+@@ -65,6 +65,10 @@
+ !
  !
  program HimenoBMTxp_F90
-   use others
 +  use pres
 +  use mtrx
 +  use bound
 +  use work
+   use others
  !
    implicit none
+@@ -90,6 +94,7 @@
+   print '(2x,a,e10.5)','Time measurement accuracy : ',dt
+ !! Start measuring
  !
-@@ -96,7 +100,7 @@
- !
-   cpu0=second()
- !! Jacobi iteration
--  call jacobi(nn,gosa)
-+  call jacobi(nn,gosa,p,a,b,c,bnd,wrk1,wrk2)
- !
-   cpu1=second()
-   cpu = (cpu1 - cpu0)*dt
-@@ -105,7 +109,7 @@
-   print *,'  MFLOPS:',xmflops2,'  time(s):',cpu,gosa
- !
- !! end the test loop
--  nn=int(ttarget/(cpu/3.0))
-+  nn=20
-   print *,'Now, start the actual measurement process.'
-   print *,'The loop will be excuted in',nn,' times.'
-   print *,'This will take about one minute.'
-@@ -114,7 +118,7 @@
- !! Jacobi iteration
-   cpu0= second()
- !! Jacobi iteration
--  call jacobi(nn,gosa)
-+  call jacobi(nn,gosa,p,a,b,c,bnd,wrk1,wrk2)
++!$omp target data map(tofrom:p) map(to:a,b,c,bnd,wrk1) map(alloc:wrk2)
+   nn=3
+   print *,' Start rehearsal measurement process.'
+   print *,' Measure the performance in 3 times.'
+@@ -117,6 +122,7 @@
+   call jacobi(nn,gosa)
  !
    cpu1= second()
++!$omp end target data
    cpu = (cpu1 - cpu0)*dt
-@@ -128,7 +132,7 @@
+   if(cpu /= 0.0)  xmflops2=flop*1.0e-6/real(cpu,4)*real(nn,4)
+ !
+@@ -128,7 +134,6 @@
    score=xmflops2/82.84
    print *,' Score based on Pentium III 600MHz :',score
  !
 -  pause
-+  call dump(gosa)
  !   stop
  end program HimenoBMTxp_F90
  !
-@@ -272,24 +276,24 @@
- end subroutine initmem
+@@ -290,6 +295,7 @@
  !
- !*************************************************************
--subroutine jacobi(nn,gosa)
-+subroutine jacobi(nn,gosa,p,a,b,c,bnd,wrk1,wrk2)
- !*************************************************************
--  use pres
--  use mtrx
--  use bound
--  use work
-   use others
- !
-   implicit none
- !
-   integer,intent(in) :: nn
-   real(4),intent(inout) :: gosa
-+  real(4) :: p(mimax,mjmax,mkmax),bnd(mimax,mjmax,mkmax),wrk1(mimax,mjmax,mkmax),wrk2(mimax,mjmax,mkmax)
-+  real(4) :: a(mimax,mjmax,mkmax,4),b(mimax,mjmax,mkmax,3),c(mimax,mjmax,mkmax,3)
-   integer :: i,j,k,loop
-   real(4) :: s0,ss
- !
- !
-+!$omp target data map(tofrom:p) map(to:a,b,c,bnd,wrk1) map(alloc:wrk2)
    do loop=1,nn
       gosa= 0.0
 +!$omp target teams distribute parallel do collapse(3) private(s0,ss) reduction(+:gosa)
       do k=2,kmax-1
          do j=2,jmax-1
             do i=2,imax-1
-@@ -312,10 +316,13 @@
+@@ -312,8 +318,14 @@
          enddo
       enddo
  !     
-+!$omp target teams workdistribute
-      p(2:imax-1,2:jmax-1,2:kmax-1)= &
-           wrk2(2:imax-1,2:jmax-1,2:kmax-1)
-+!$omp end target teams workdistribute
+-     p(2:imax-1,2:jmax-1,2:kmax-1)= &
+-          wrk2(2:imax-1,2:jmax-1,2:kmax-1)
++!$omp target teams distribute parallel do collapse(3)
++     do k=2,kmax-1
++        do j=2,jmax-1
++           do i=2,imax-1
++              p(I,J,K)=wrk2(I,J,K)
++           enddo
++        enddo
++     enddo
  !
    enddo
-+!$omp end target data
  !! End of iteration
-   return
- end subroutine jacobi
-@@ -334,3 +341,11 @@
-   rtime= real(ic,8)
- !
- end function second
-+
-+subroutine dump(g)
-+  use pres
-+  real(4) :: g
-+  open(77,file='dump.bin',access='stream',status='replace')
-+  write(77) p,g
-+  close(77)
-+end subroutine dump

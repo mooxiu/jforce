@@ -1,174 +1,196 @@
 --- a/dl_timer_stub.f90
 +++ b/dl_timer_stub.f90
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,19 @@
++! Replaces the dl_timer library: prints the wall time of the time-stepping.
 +module dl_timer
++  character(32) :: name(9) = ' '
++  integer(8) :: t0(9)
 +contains
 +  subroutine timer_init(); end subroutine
 +  subroutine timer_register(t, label, num_repeats)
 +    integer :: t; character(*) :: label; integer*8, optional :: num_repeats
-+    t = 1
++    integer, save :: n = 0
++    n = n + 1; t = n; name(t) = label
 +  end subroutine
-+  subroutine timer_start(t); integer :: t; end subroutine
-+  subroutine timer_stop(t); integer :: t; end subroutine
++  subroutine timer_start(t); integer :: t; call system_clock(t0(t)); end subroutine
++  subroutine timer_stop(t)
++    integer :: t; integer(8) :: t1, rate
++    call system_clock(t1, rate)
++    print *, trim(name(t)), ' seconds', real(t1 - t0(t), 8) / rate
++  end subroutine
 +  subroutine timer_report(); end subroutine
 +end module
 --- a/tra_adv_compute.F90
 +++ b/tra_adv_compute.F90
-@@ -31,7 +31,20 @@
+@@ -29,9 +29,12 @@
+     if(.not. allocated(zslpx))then
+        allocate(zslpx(jpi,jpj,jpk), zslpy(jpi,jpj,jpk), zwx(jpi,jpj,jpk), &
                  zwy(jpi,jpj,jpk), zind(jpi,jpj,jpk))
++!$omp target enter data map(alloc: zslpx, zslpy, zwx, zwy, zind)
      end if
  
-+    call tra_adv_step(ztfreez, pun, pvn, pwn, umask, vmask, tmask, rnfmsk, rnfmsk_z, upsmsk, mydomain, tsn, &
-+                 zslpx, zslpy, zwx, zwy, zind, jpi, jpj, jpk)
-+  end subroutine tra_adv_compute
-+
-+  subroutine tra_adv_step(ztfreez, pun, pvn, pwn, umask, vmask, tmask, rnfmsk, rnfmsk_z, upsmsk, mydomain, tsn, &
-+                 zslpx, zslpy, zwx, zwy, zind, jpi, jpj, jpk)
-+    REAL*8, DIMENSION(jpi,jpj,jpk) :: pun, pvn, pwn, umask, vmask, tmask, tsn, mydomain, zslpx, zslpy, zwx, zwy, zind
-+    REAL*8, DIMENSION(jpi,jpj) :: ztfreez, rnfmsk, upsmsk
-+    REAL*8, DIMENSION(jpk) :: rnfmsk_z
-+    INTEGER, INTENT(IN) :: jpi, jpj, jpk
-+    REAL*8 :: zu, z0u, zzwx, zv, z0v, zzwy, ztra, zbtr, zdt, zalpha, zice, zw, z0w
-+    INTEGER :: ji, jj, jk
      ! Not sure what to do with 2D and 1D arrays in the SIR backend
-+!$omp target teams distribute parallel do collapse(3) private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
++!$omp target teams distribute parallel do collapse(3) &
++!$omp& private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
      DO jk = 1, jpk
         DO jj = 1, jpj
            DO ji = 1, jpi
-@@ -48,8 +61,15 @@
+@@ -48,8 +51,16 @@
         END DO
      END DO
  
 -    zwx(:,:,jpk) = 0.e0   ;   zwy(:,:,jpk) = 0.e0
 +!$omp target teams distribute parallel do collapse(2)
 +    DO jj = 1, jpj
-+     DO ji = 1, jpi
-+      zwx(ji,jj,jpk) = 0.e0
-+      zwy(ji,jj,jpk) = 0.e0
-+     END DO
++       DO ji = 1, jpi
++          zwx(ji,jj,jpk) = 0.e0
++          zwy(ji,jj,jpk) = 0.e0
++       END DO
 +    END DO
  
-+!$omp target teams distribute parallel do collapse(3) private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
++!$omp target teams distribute parallel do collapse(3) &
++!$omp& private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
      DO jk = 1, jpk-1
         DO jj = 1, jpj-1
            DO ji = 1, jpi-1
-@@ -59,8 +79,15 @@
+@@ -59,8 +70,16 @@
         END DO
      END DO
  
 -    zslpx(:,:,jpk) = 0.e0   ;   zslpy(:,:,jpk) = 0.e0
 +!$omp target teams distribute parallel do collapse(2)
 +    DO jj = 1, jpj
-+     DO ji = 1, jpi
-+      zslpx(ji,jj,jpk) = 0.e0
-+      zslpy(ji,jj,jpk) = 0.e0
-+     END DO
++       DO ji = 1, jpi
++          zslpx(ji,jj,jpk) = 0.e0
++          zslpy(ji,jj,jpk) = 0.e0
++       END DO
 +    END DO
  
-+!$omp target teams distribute parallel do collapse(3) private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
++!$omp target teams distribute parallel do collapse(3) &
++!$omp& private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
      DO jk = 1, jpk-1
         DO jj = 2, jpj
            DO ji = 2, jpi 
-@@ -72,6 +99,7 @@
+@@ -72,6 +91,8 @@
         END DO
      END DO
  
-+!$omp target teams distribute parallel do collapse(3) private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
++!$omp target teams distribute parallel do collapse(3) &
++!$omp& private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
      DO jk = 1, jpk-1    
         DO jj = 2, jpj
            DO ji = 2, jpi
-@@ -85,6 +113,7 @@
+@@ -85,8 +106,10 @@
         END DO
      END DO
  
-+!$omp target teams distribute parallel do private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
++    zdt  = 1
++!$omp target teams distribute parallel do collapse(3) &
++!$omp& private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
      DO jk = 1, jpk-1
-        zdt  = 1
+-       zdt  = 1
         DO jj = 2, jpj-1
-@@ -110,6 +139,7 @@
+           DO ji = 2, jpi-1
+              z0u = SIGN( 0.5d0, pun(ji,jj,jk) )
+@@ -110,6 +133,8 @@
         END DO
      END DO
      
-+!$omp target teams distribute parallel do collapse(3) private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
++!$omp target teams distribute parallel do collapse(3) &
++!$omp& private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
      DO jk = 1, jpk-1
         DO jj = 2, jpj-1     
            DO ji = 2, jpi-1
-@@ -121,14 +151,31 @@
+@@ -121,14 +146,32 @@
         END DO
      END DO
      
 -    zwx (:,:, 1 ) = 0.e0    ;    zwx (:,:,jpk) = 0.e0
 +!$omp target teams distribute parallel do collapse(2)
 +    DO jj = 1, jpj
-+     DO ji = 1, jpi
-+      zwx (ji,jj, 1 ) = 0.e0
-+      zwx (ji,jj,jpk) = 0.e0
-+     END DO
++       DO ji = 1, jpi
++          zwx(ji,jj,1) = 0.e0
++          zwx(ji,jj,jpk) = 0.e0
++       END DO
 +    END DO
      
 -    DO jk = 2, jpk-1   
 -       zwx(:,:,jk) = tmask(:,:,jk) * ( mydomain(:,:,jk-1) - mydomain(:,:,jk) )
 +!$omp target teams distribute parallel do collapse(3)
 +    DO jk = 2, jpk-1
-+     DO jj = 1, jpj
-+      DO ji = 1, jpi
-+       zwx(ji,jj,jk) = tmask(ji,jj,jk) * ( mydomain(ji,jj,jk-1) - mydomain(ji,jj,jk) )
-+      END DO
-+     END DO
++       DO jj = 1, jpj
++          DO ji = 1, jpi
++             zwx(ji,jj,jk) = tmask(ji,jj,jk) * ( mydomain(ji,jj,jk-1) - mydomain(ji,jj,jk) )
++          END DO
++       END DO
      END DO
  
 -    zslpx(:,:,1) = 0.e0
 +!$omp target teams distribute parallel do collapse(2)
 +    DO jj = 1, jpj
-+     DO ji = 1, jpi
-+      zslpx(ji,jj,1) = 0.e0
-+     END DO
++       DO ji = 1, jpi
++          zslpx(ji,jj,1) = 0.e0
++       END DO
 +    END DO
      
-+!$omp target teams distribute parallel do collapse(3) private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
++!$omp target teams distribute parallel do collapse(3) &
++!$omp& private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
      DO jk = 2, jpk-1    
         DO jj = 1, jpj
            DO ji = 1, jpi
-@@ -138,6 +185,7 @@
+@@ -138,6 +181,8 @@
         END DO
      END DO
  
-+!$omp target teams distribute parallel do collapse(3) private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
++!$omp target teams distribute parallel do collapse(3) &
++!$omp& private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
      DO jk = 2, jpk-1     
         DO jj = 1, jpj
            DO ji = 1, jpi
-@@ -148,10 +196,16 @@
+@@ -148,10 +193,17 @@
         END DO
      END DO
      
 -    zwx(:,:, 1 ) = pwn(:,:,1) * mydomain(:,:,1)
 +!$omp target teams distribute parallel do collapse(2)
 +    DO jj = 1, jpj
-+     DO ji = 1, jpi
-+      zwx(ji,jj, 1 ) = pwn(ji,jj,1) * mydomain(ji,jj,1)
-+     END DO
++       DO ji = 1, jpi
++          zwx(ji,jj,1) = pwn(ji,jj,1) * mydomain(ji,jj,1)
++       END DO
 +    END DO
  
      zdt  = 1
      zbtr = 1.
-+!$omp target teams distribute parallel do collapse(3) private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
++!$omp target teams distribute parallel do collapse(3) &
++!$omp& private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
      DO jk = 1, jpk-1
         DO jj = 2, jpj-1     
            DO ji = 2, jpi-1
-@@ -168,6 +222,7 @@
+@@ -168,6 +220,8 @@
      END DO
  
      zbtr = 1.
-+!$omp target teams distribute parallel do collapse(3) private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
++!$omp target teams distribute parallel do collapse(3) &
++!$omp& private(zu, z0u, zzwx, zv, z0v, zzwy, ztra, zalpha, zice, zw, z0w)
      DO jk = 1, jpk-1
         DO jj = 2, jpj-1     
            DO ji = 2, jpi-1
-@@ -177,6 +232,7 @@
-        END DO
-     END DO
+--- a/tra_adv_driver.F90
++++ b/tra_adv_driver.F90
+@@ -88,11 +88,15 @@
  
--  end subroutine tra_adv_compute
-+
-+  end subroutine tra_adv_step
+   call timer_start(step_timer)
  
- end module tra_adv_compute_mod
++  !$omp target data map(tofrom: mydomain) &
++  !$omp   map(to: ztfreez, pun, pvn, pwn, umask, vmask, tmask, rnfmsk, rnfmsk_z, upsmsk, tsn)
+   do jt = 1, itn_count
++     ! Do not time the first step, a JIT compiler compiles the kernels there.
++     if (jt == 2) call timer_start(step_timer)
+      call tra_adv_compute(ztfreez, pun, pvn, pwn, umask, vmask, tmask, rnfmsk, rnfmsk_z, upsmsk, mydomain, tsn, jpi, jpj, jpk)
+   end do
+-
+   call timer_stop(step_timer)
++  !$omp end target data
+ 
+   ! Output final field and compute checksum
+ 

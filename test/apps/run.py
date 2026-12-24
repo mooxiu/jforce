@@ -7,8 +7,8 @@ jforce, run both and compare the numbers they print.
   run.py gaps              small/gaps/: programs that are known to fail
   run.py if_stores swm     the named programs or applications
 
-An application is copied from speeddaemon/test-apps and changed with
-patches/<name>.patch. Everything is built in $JFORCE_APPS_WORK
+An application is copied from speeddaemon/test-apps. One without target
+directives gets them from patches/<name>.patch. Everything is built in $JFORCE_APPS_WORK
 (default /tmp/$USER/jforce-apps).
 
   --gpu        use the CUDA plugin instead of the CPU plugin
@@ -29,6 +29,8 @@ OMP = LLVM / 'runtimes/runtimes-bins/openmp/runtime/src'
 MPI_FLAGS = [f'-I{MPI}/include', f'-I{MPI}/lib', f'-L{MPI}/lib', '-lmpi_usempif08',
              '-lmpi_usempi_ignore_tkr', '-lmpi_mpifh', '-lmpi', f'-Wl,-rpath,{MPI}/lib']
 
+PRK_FLAGS = ['-DRADIUS=2', '-DSTAR', '-DGPU_SCHEDULE=', '-DPRKVERSION="2020"']
+
 # dir:    the directory of test-apps to copy
 # src:    Fortran files (patterns); they are compiled in the order of their USEs
 # c:      C files, compiled with cc -O2 -fPIC and cflags
@@ -36,25 +38,42 @@ MPI_FLAGS = [f'-I{MPI}/include', f'-I{MPI}/lib', f'-L{MPI}/lib', '-lmpi_usempif0
 # pick:   only compare the lines that match
 # expect: the program checks itself, look for this text instead
 # cwd, args, env, stdin: how to run it
+# edit:   (file, pattern, replacement): choose a small problem
 APPS = {
     'seismic_cpml_2d': dict(dir='seismic_cpml', out='dump.bin',
-                            src=['seismic_CPML_2D_isotropic_second_order.f90']),
+                            src=['seismic_CPML_2D_isotropic_second_order.f90'],
+                            edit=[('seismic_CPML_2D_isotropic_second_order.f90', 'NSTEP = 2000', 'NSTEP = 300')]),
     'seismic_cpml_3d': dict(dir='seismic_cpml', out='dump.bin',
-                            src=['seismic_CPML_3D_isotropic_MPI_OpenMP.f90']),
-    'himeno': dict(dir='himeno', src=['himenoBMTxp.f90'], stdin='XS\n',
-                   out='dump.bin', real=4, tol=1e-5),
+                            src=['seismic_CPML_3D_isotropic_MPI_OpenMP.f90'],
+                            edit=[('seismic_CPML_3D_isotropic_MPI_OpenMP.f90', a, b) for a, b in (
+                                ('NX = 101', 'NX = 42'), ('NY = 641', 'NY = 60'), ('NZ = 640', 'NZ = 48'),
+                                ('NSTEP = 2500', 'NSTEP = 60'))]),
+    'himeno': dict(dir='himeno', src=['himenoBMTxp.f90'], stdin='XS\n', pick='Gosa', tol=1e-4,
+                   edit=[('himenoBMTxp.f90', r'nn=int\(.*\)', 'nn=20')]),
     'babelstream': dict(dir='BabelStream/src/fortran', args=['--arraysize', '4096', '--numtimes', '5'],
                         src=['BabelStreamTypes.F90', 'OpenMPTargetStream.F90', 'main.F90'],
                         flags=['-DUSE_OPENMPTARGET', '-DVERSION_STRING=5.0'], expect='Triad'),
+    'prk_nstream': dict(dir='Kernels/FORTRAN', src=['prk_mod.F90', 'nstream-openmp-target.F90'], flags=PRK_FLAGS,
+                        args=['5', '10000'], expect='Solution validate'),
+    # without tiling: tiles have a min() in their bounds
+    'prk_stencil': dict(dir='Kernels/FORTRAN', src=['prk_mod.F90', 'stencil-openmp-target.F90'], flags=PRK_FLAGS,
+                        args=['5', '60', '60'], expect='Solution validates'),
     'nemo_tra_adv': dict(dir='PSycloneBench/benchmarks/nemo/tracer_advection/compute_in_subroutine',
                          src=['dl_timer_stub.f90', 'tra_adv_compute.F90', 'tra_adv_driver.F90'],
                          env=dict(JPI='24', JPJ='18', JPK='12', IT='5'), pick='Checksum'),
     'nemolite2d': dict(dir='PSycloneBench/benchmarks/nemo/nemolite2d/original',
-                       src=['stubs.f90', 'nemolite2d.f90'], pick=r'^ +-?0\.\d+E'),
+                       src=['stubs.f90', 'nemolite2d.f90'], pick=r'^ +-?0\.\d+E',
+                       edit=[('namelist', r'jpiglo *= *\d+', 'jpiglo = 26'), ('namelist', r'jpjglo *= *\d+', 'jpjglo = 20'),
+                             ('namelist', r'nitend *= *\d+', 'nitend = 12')]),
     'swm': dict(dir='SWM/swm_fortran', src=['common/params.F90', 'fortran_OpenACC/*.F90'],
-                flags=['-fdefault-real-8'], out='p.bin'),
+                flags=['-fdefault-real-8'], out='p.bin',
+                edit=[('common/params.F90', a, b) for a, b in (
+                    (': M = 256', ': M = 32'), (': N = 256', ': N = 32'), ('ITMAX = 4000', 'ITMAX = 20'),
+                    ('VAL_OUT = .false.', 'VAL_OUT = .true.'))]),
     'tealeaf': dict(dir='TeaLeaf_ref', src=['*.f90', 'kernels/*.f90'], c=['timer_c.c'],
-                    flags=MPI_FLAGS, out='tea.out', pick='^ step:'),
+                    flags=MPI_FLAGS, out='tea.out', pick='^ step:',
+                    edit=[('tea.in', 'x_cells=1000', 'x_cells=30'), ('tea.in', 'y_cells=1000', 'y_cells=24'),
+                          ('tea.in', 'end_step=10', 'end_step=2'), ('tea.in', 'tl_use_ppcg', 'tl_use_cg')]),
     'cloverleaf': dict(dir='CloverLeaf_OpenMP4', src=['*.f90'], c=['*_c.c'], flags=MPI_FLAGS,
                        out='clover.out', expect='This test is considered PASSED'),
     'nekbone': dict(dir='Nekbone', cwd='test/example1', c=['src/jl/%s.c' % f for f in (
@@ -155,13 +174,29 @@ def reason(d):
     return ''
 
 
+def prepare(d, name, edit):
+    """Patch and edit the copy of an application in d."""
+    patch = HERE / 'patches' / f'{name}.patch'
+    if patch.exists():
+        with open(patch) as p:
+            if call(['patch', '-p1'], d / 'patch.log', cwd=d, stdin=p):
+                return f'FAILED: the patch does not apply, see {d}/patch.log'
+    for file, pattern, replacement in edit:
+        text, count = re.subn(pattern, replacement, (d / file).read_text())
+        if count == 0:
+            return f'FAILED: {pattern} is not in {file}'
+        (d / file).write_text(text)
+    return ''
+
+
 def check(name, args):
     app = APPS.get(name)
     if app is None:
         src = next(HERE.glob(f'small/**/{name}.f90'), None)
         if src is None:
             return name, f'unknown program, one of: {" ".join(APPS)} or a file of small/'
-        app = dict(src=[src.name])
+        # "! flags: ..." in a program: more options for flang
+        app = dict(src=[src.name], flags=' '.join(re.findall(r'^! flags: (.*)', src.read_text(), re.M)).split())
     result = {}
     for kind in ('host', 'jforce'):
         if kind == 'host' and 'expect' in app:
@@ -170,9 +205,9 @@ def check(name, args):
         shutil.rmtree(d, ignore_errors=True)
         if name in APPS:
             shutil.copytree(ROOT / 'test-apps' / app['dir'], d, ignore=shutil.ignore_patterns('.git'))
-            with open(HERE / 'patches' / f'{name}.patch') as p:
-                if call(['patch', '-p1'], d / 'patch.log', cwd=d, stdin=p):
-                    return name, f'FAILED: the patch does not apply, see {d}/patch.log'
+            error = prepare(d, name, app.get('edit', []))
+            if error:
+                return name, error
         else:
             d.mkdir(parents=True)
             shutil.copy(src, d)

@@ -1,18 +1,14 @@
 --- a/seismic_CPML_3D_isotropic_MPI_OpenMP.f90
 +++ b/seismic_CPML_3D_isotropic_MPI_OpenMP.f90
-@@ -118,16 +118,15 @@
+@@ -118,7 +118,6 @@
    implicit none
  
  ! header which contains standard MPI declarations
 -  include 'mpif.h'
  
  ! total number of grid points in each direction of the grid
--  integer, parameter :: NX = 101
--  integer, parameter :: NY = 641
--  integer, parameter :: NZ = 640 ! even number in order to cut along Z axis
-+  integer, parameter :: NX = 42
-+  integer, parameter :: NY = 60
-+  integer, parameter :: NZ = 48 ! even number in order to cut along Z axis
+   integer, parameter :: NX = 101
+@@ -127,7 +126,7 @@
  
  ! number of processes used in the MPI run
  ! and local number of points (for simplicity we cut the mesh along Z only)
@@ -21,15 +17,6 @@
    integer, parameter :: NZ_LOCAL = NZ / NPROC
  
  ! size of a grid cell
-@@ -144,7 +143,7 @@
-   double precision, parameter :: lambdaplustwomu = rho*cp*cp
- 
- ! total number of time steps
--  integer, parameter :: NSTEP = 2500
-+  integer, parameter :: NSTEP = 60
- 
- ! time step in seconds
-   double precision, parameter :: DELTAT = 1.6d-3
 @@ -270,7 +269,7 @@
    double precision Rcoef,d0_x,d0_y,d0_z,xval,yval,zval,abscissa_in_PML,abscissa_normalized
  
@@ -39,7 +26,15 @@
  
    integer, parameter :: number_of_arrays = 9 + 2*9
  
-@@ -318,7 +317,6 @@
+@@ -300,6 +299,7 @@
+   double precision, parameter :: DELTAT_over_rho = DELTAT/rho
+ 
+   integer :: i,j,k,it
++  integer(8) :: count0, count1, count_rate
+ 
+   double precision :: Vsolidnorm,Courant_number
+ 
+@@ -318,7 +318,6 @@
    integer, parameter :: IOUT = 41
  
  ! array needed for MPI_RECV
@@ -47,7 +42,7 @@
  
  ! tag of the message to send
    integer, parameter :: message_tag = 0
-@@ -334,16 +332,15 @@
+@@ -334,16 +333,15 @@
  !---
  
  ! start MPI processes
@@ -67,7 +62,7 @@
  
    if (rank == rank_cut_plane) then
  
-@@ -385,7 +382,6 @@
+@@ -385,7 +383,6 @@
  
  ! we restrict ourselves to an even number of slices
  ! in order to have a cut plane in the middle of the mesh for visualization purposes
@@ -75,7 +70,7 @@
  
  ! check that we can cut along Z in an exact number of slices
    if (mod(NZ,nb_procs) /= 0) stop 'NZ must be a multiple of nb_procs'
-@@ -772,10 +768,8 @@
+@@ -772,10 +769,8 @@
    receiver_right_shift = rank + 1
  
  ! if we are the first process, there is no neighbor on the left
@@ -86,7 +81,7 @@
  
  !---
  
-@@ -784,10 +778,8 @@
+@@ -784,10 +779,8 @@
    receiver_left_shift = rank - 1
  
  ! if we are the first process, there is no neighbor on the left
@@ -97,7 +92,7 @@
  
    k2begin = 1
    if (rank == 0) k2begin = 2
-@@ -799,40 +791,26 @@
+@@ -799,44 +792,32 @@
  !---  beginning of time loop
  !---
  
@@ -106,6 +101,8 @@
 +!$omp memory_dsigmaxy_dx,memory_dsigmaxy_dy,memory_dsigmaxz_dx,memory_dsigmaxz_dz,memory_dsigmayz_dy,memory_dsigmayz_dz) &
 +!$omp map(to: a_x,b_x,K_x,a_x_half,b_x_half,K_x_half,a_y,b_y,K_y,a_y_half,b_y_half,K_y_half,a_z,b_z,K_z,a_z_half,b_z_half,K_z_half,ix_rec,iy_rec)
    do it = 1,NSTEP
++    ! Do not time the first steps, a JIT compiler compiles the kernels there.
++    if (it == 6) call system_clock(count0)
  
 -    if (rank == rank_cut_plane) print *,'it = ',it
  
@@ -140,13 +137,18 @@
 -!$OMP memory_dsigmayz_dy,memory_dsigmayz_dz,a_x,b_x,K_x,a_x_half,b_x_half,K_x_half, &
 -!$OMP a_y,b_y,K_y,a_y_half,b_y_half,K_y_half,a_z,b_z,K_z,a_z_half,b_z_half,K_z_half,k2begin,offset_k)
 +
-+!$omp target teams distribute parallel do private(kglobal,i,j, &
++!$omp target teams distribute parallel do collapse(3) private(kglobal, &
 +!$omp value_dvx_dx,value_dvx_dy,value_dvx_dz,value_dvy_dx,value_dvy_dy,value_dvy_dz,value_dvz_dx,value_dvz_dy,value_dvz_dz, &
 +!$omp value_dsigmaxx_dx,value_dsigmayy_dy,value_dsigmazz_dz,value_dsigmaxy_dx,value_dsigmaxy_dy,value_dsigmaxz_dx,value_dsigmaxz_dz,value_dsigmayz_dy,value_dsigmayz_dz)
    do k=k2begin,NZ_LOCAL
-    kglobal = k + offset_k
+-   kglobal = k + offset_k
     do j=2,NY
-@@ -861,19 +839,11 @@
+      do i=1,NX-1
++      kglobal = k + offset_k
+ 
+       value_dvx_dx = (vx(i+1,j,k)-vx(i,j,k)) * ONE_OVER_DELTAX
+       value_dvy_dy = (vy(i,j,k)-vy(i,j-1,k)) * ONE_OVER_DELTAY
+@@ -861,19 +842,11 @@
        enddo
      enddo
    enddo
@@ -164,13 +166,13 @@
 -!$OMP memory_dsigmaxy_dx,memory_dsigmaxy_dy,memory_dsigmaxz_dx,memory_dsigmaxz_dz, &
 -!$OMP memory_dsigmayz_dy,memory_dsigmayz_dz,a_x,b_x,K_x,a_x_half,b_x_half,K_x_half, &
 -!$OMP a_y,b_y,K_y,a_y_half,b_y_half,K_y_half,a_z,b_z,K_z,a_z_half,b_z_half,K_z_half)
-+!$omp target teams distribute parallel do private(kglobal,i,j, &
++!$omp target teams distribute parallel do collapse(3) private(kglobal, &
 +!$omp value_dvx_dx,value_dvx_dy,value_dvx_dz,value_dvy_dx,value_dvy_dy,value_dvy_dz,value_dvz_dx,value_dvz_dy,value_dvz_dz, &
 +!$omp value_dsigmaxx_dx,value_dsigmayy_dy,value_dsigmazz_dz,value_dsigmaxy_dx,value_dsigmaxy_dy,value_dsigmaxz_dx,value_dsigmaxz_dz,value_dsigmayz_dy,value_dsigmayz_dz)
    do k=1,NZ_LOCAL
     do j=1,NY-1
       do i=2,NX
-@@ -892,19 +862,11 @@
+@@ -892,23 +865,15 @@
        enddo
      enddo
    enddo
@@ -188,13 +190,35 @@
 -!$OMP memory_dsigmaxy_dx,memory_dsigmaxy_dy,memory_dsigmaxz_dx,memory_dsigmaxz_dz, &
 -!$OMP memory_dsigmayz_dy,memory_dsigmayz_dz,a_x,b_x,K_x,a_x_half,b_x_half,K_x_half, &
 -!$OMP a_y,b_y,K_y,a_y_half,b_y_half,K_y_half,a_z,b_z,K_z,a_z_half,b_z_half,K_z_half,kminus1end,offset_k)
-+!$omp target teams distribute parallel do private(kglobal,i,j, &
++!$omp target teams distribute parallel do collapse(3) private(kglobal, &
 +!$omp value_dvx_dx,value_dvx_dy,value_dvx_dz,value_dvy_dx,value_dvy_dy,value_dvy_dz,value_dvz_dx,value_dvz_dy,value_dvz_dz, &
 +!$omp value_dsigmaxx_dx,value_dsigmayy_dy,value_dsigmazz_dz,value_dsigmaxy_dx,value_dsigmaxy_dy,value_dsigmaxz_dx,value_dsigmaxz_dz,value_dsigmayz_dy,value_dsigmayz_dz)
    do k=1,kminus1end
-    kglobal = k + offset_k
+-   kglobal = k + offset_k
     do j=1,NY
-@@ -941,38 +903,21 @@
+      do i=2,NX
++      kglobal = k + offset_k
+ 
+       value_dvz_dx = (vz(i,j,k)-vz(i-1,j,k)) * ONE_OVER_DELTAX
+       value_dvx_dz = (vx(i,j,k+1)-vx(i,j,k)) * ONE_OVER_DELTAZ
+@@ -924,8 +889,16 @@
+       enddo
+     enddo
+ 
++  enddo
++!$omp end target teams distribute parallel do
++
++!$omp target teams distribute parallel do collapse(3) private(kglobal, &
++!$omp value_dvx_dx,value_dvx_dy,value_dvx_dz,value_dvy_dx,value_dvy_dy,value_dvy_dz,value_dvz_dx,value_dvz_dy,value_dvz_dz, &
++!$omp value_dsigmaxx_dx,value_dsigmayy_dy,value_dsigmazz_dz,value_dsigmaxy_dx,value_dsigmaxy_dy,value_dsigmaxz_dx,value_dsigmaxz_dz,value_dsigmayz_dy,value_dsigmayz_dz)
++  do k=1,kminus1end
+    do j=1,NY-1
+      do i=1,NX
++      kglobal = k + offset_k
+ 
+       value_dvz_dy = (vz(i,j+1,k)-vz(i,j,k)) * ONE_OVER_DELTAY
+       value_dvy_dz = (vy(i,j,k+1)-vy(i,j,k)) * ONE_OVER_DELTAZ
+@@ -941,42 +914,25 @@
        enddo
      enddo
    enddo
@@ -232,13 +256,35 @@
 -!$OMP memory_dsigmayz_dy,memory_dsigmayz_dz,a_x,b_x,K_x,a_x_half,b_x_half,K_x_half, &
 -!$OMP a_y,b_y,K_y,a_y_half,b_y_half,K_y_half,a_z,b_z,K_z,a_z_half,b_z_half,K_z_half,k2begin,offset_k)
 +
-+!$omp target teams distribute parallel do private(kglobal,i,j, &
++!$omp target teams distribute parallel do collapse(3) private(kglobal, &
 +!$omp value_dvx_dx,value_dvx_dy,value_dvx_dz,value_dvy_dx,value_dvy_dy,value_dvy_dz,value_dvz_dx,value_dvz_dy,value_dvz_dz, &
 +!$omp value_dsigmaxx_dx,value_dsigmayy_dy,value_dsigmazz_dz,value_dsigmaxy_dx,value_dsigmaxy_dy,value_dsigmaxz_dx,value_dsigmaxz_dz,value_dsigmayz_dy,value_dsigmayz_dz)
    do k=k2begin,NZ_LOCAL
-    kglobal = k + offset_k
+-   kglobal = k + offset_k
     do j=2,NY
-@@ -1015,19 +960,11 @@
+      do i=2,NX
++      kglobal = k + offset_k
+ 
+       value_dsigmaxx_dx = (sigmaxx(i,j,k)-sigmaxx(i-1,j,k)) * ONE_OVER_DELTAX
+       value_dsigmaxy_dy = (sigmaxy(i,j,k)-sigmaxy(i,j-1,k)) * ONE_OVER_DELTAY
+@@ -995,8 +951,16 @@
+       enddo
+     enddo
+ 
++  enddo
++!$omp end target teams distribute parallel do
++
++!$omp target teams distribute parallel do collapse(3) private(kglobal, &
++!$omp value_dvx_dx,value_dvx_dy,value_dvx_dz,value_dvy_dx,value_dvy_dy,value_dvy_dz,value_dvz_dx,value_dvz_dy,value_dvz_dz, &
++!$omp value_dsigmaxx_dx,value_dsigmayy_dy,value_dsigmazz_dz,value_dsigmaxy_dx,value_dsigmaxy_dy,value_dsigmaxz_dx,value_dsigmaxz_dz,value_dsigmayz_dy,value_dsigmayz_dz)
++  do k=k2begin,NZ_LOCAL
+    do j=1,NY-1
+      do i=1,NX-1
++      kglobal = k + offset_k
+ 
+       value_dsigmaxy_dx = (sigmaxy(i+1,j,k)-sigmaxy(i,j,k)) * ONE_OVER_DELTAX
+       value_dsigmayy_dy = (sigmayy(i,j+1,k)-sigmayy(i,j,k)) * ONE_OVER_DELTAY
+@@ -1015,23 +979,15 @@
        enddo
      enddo
    enddo
@@ -256,13 +302,18 @@
 -!$OMP memory_dsigmaxy_dx,memory_dsigmaxy_dy,memory_dsigmaxz_dx,memory_dsigmaxz_dz, &
 -!$OMP memory_dsigmayz_dy,memory_dsigmayz_dz,a_x,b_x,K_x,a_x_half,b_x_half,K_x_half, &
 -!$OMP a_y,b_y,K_y,a_y_half,b_y_half,K_y_half,a_z,b_z,K_z,a_z_half,b_z_half,K_z_half,kminus1end,offset_k)
-+!$omp target teams distribute parallel do private(kglobal,i,j, &
++!$omp target teams distribute parallel do collapse(3) private(kglobal, &
 +!$omp value_dvx_dx,value_dvx_dy,value_dvx_dz,value_dvy_dx,value_dvy_dy,value_dvy_dz,value_dvz_dx,value_dvz_dy,value_dvz_dz, &
 +!$omp value_dsigmaxx_dx,value_dsigmayy_dy,value_dsigmazz_dz,value_dsigmaxy_dx,value_dsigmaxy_dy,value_dsigmaxz_dx,value_dsigmaxz_dz,value_dsigmayz_dy,value_dsigmayz_dz)
    do k=1,kminus1end
-    kglobal = k + offset_k
+-   kglobal = k + offset_k
     do j=2,NY
-@@ -1050,7 +987,7 @@
+      do i=1,NX-1
++      kglobal = k + offset_k
+ 
+       value_dsigmaxz_dx = (sigmaxz(i+1,j,k)-sigmaxz(i,j,k)) * ONE_OVER_DELTAX
+       value_dsigmayz_dy = (sigmayz(i,j,k)-sigmayz(i,j-1,k)) * ONE_OVER_DELTAY
+@@ -1050,7 +1006,7 @@
        enddo
      enddo
    enddo
@@ -271,62 +322,101 @@
  
    if (rank == rank_cut_plane) then
  
-@@ -1071,20 +1008,22 @@
-   force_y = cos(ANGLE_FORCE * DEGREES_TO_RADIANS) * source_term
- 
+@@ -1073,58 +1029,72 @@
  ! define location of the source
--  i = ISOURCE
--  j = JSOURCE
--
+   i = ISOURCE
+   j = JSOURCE
++  k = NZ_LOCAL/2
+ 
 -! here in this demo code we put the source in the middle of the model in the Z direction,
 -! i.e. in NZ/2, which means putting it in the cut plane (i.e. only the processor for which
 -! rank == rank_cut_plane will do it, and it will put it in its last point along Z, in NZ_LOCAL
 -  vx(i,j,NZ_LOCAL) = vx(i,j,NZ_LOCAL) + force_x * DELTAT / rho
 -  vy(i,j,NZ_LOCAL) = vy(i,j,NZ_LOCAL) + force_y * DELTAT / rho
 -
-+!$omp target teams distribute parallel do collapse(3)
-+  do k = 1,NZ_LOCAL
-+  do j = 1,NY
-+  do i = 1,NX
-+  if (j == JSOURCE .and. i == ISOURCE .and. k == NZ_LOCAL/2) then
++!$omp target
 +  vx(i,j,k) = vx(i,j,k) + force_x * DELTAT / rho
 +  vy(i,j,k) = vy(i,j,k) + force_y * DELTAT / rho
-+  endif
-+  enddo
-+  enddo
-+  enddo
++!$omp end target
    endif
  
  ! implement Dirichlet boundary conditions on the six edges of the grid
  
 -!$OMP PARALLEL WORKSHARE
-+!$omp target teams workdistribute
- ! xmin
-   vx(1,:,:) = ZERO
-   vy(1,:,:) = ZERO
-@@ -1104,27 +1043,32 @@
-   vx(:,NY,:) = ZERO
-   vy(:,NY,:) = ZERO
-   vz(:,NY,:) = ZERO
+-! xmin
+-  vx(1,:,:) = ZERO
+-  vy(1,:,:) = ZERO
+-  vz(1,:,:) = ZERO
+-
+-! xmax
+-  vx(NX,:,:) = ZERO
+-  vy(NX,:,:) = ZERO
+-  vz(NX,:,:) = ZERO
+-
+-! ymin
+-  vx(:,1,:) = ZERO
+-  vy(:,1,:) = ZERO
+-  vz(:,1,:) = ZERO
+-
+-! ymax
+-  vx(:,NY,:) = ZERO
+-  vy(:,NY,:) = ZERO
+-  vz(:,NY,:) = ZERO
 -!$OMP END PARALLEL WORKSHARE
-+!$omp end target teams workdistribute
++! xmin and xmax
++!$omp target teams distribute parallel do collapse(2)
++  do k = 1,NZ_LOCAL
++  do j = 1,NY
++    vx(1,j,k) = ZERO
++    vy(1,j,k) = ZERO
++    vz(1,j,k) = ZERO
++    vx(NX,j,k) = ZERO
++    vy(NX,j,k) = ZERO
++    vz(NX,j,k) = ZERO
++  enddo
++  enddo
++
++! ymin and ymax
++!$omp target teams distribute parallel do collapse(2)
++  do k = 1,NZ_LOCAL
++  do i = 1,NX
++    vx(i,1,k) = ZERO
++    vy(i,1,k) = ZERO
++    vz(i,1,k) = ZERO
++    vx(i,NY,k) = ZERO
++    vy(i,NY,k) = ZERO
++    vz(i,NY,k) = ZERO
++  enddo
++  enddo
  
  ! zmin
    if (rank == 0) then
-+!$omp target teams workdistribute
-     vx(:,:,1) = ZERO
-     vy(:,:,1) = ZERO
-     vz(:,:,1) = ZERO
-+!$omp end target teams workdistribute
+-    vx(:,:,1) = ZERO
+-    vy(:,:,1) = ZERO
+-    vz(:,:,1) = ZERO
++!$omp target teams distribute parallel do collapse(2)
++  do j = 1,NY
++  do i = 1,NX
++    vx(i,j,1) = ZERO
++    vy(i,j,1) = ZERO
++    vz(i,j,1) = ZERO
++  enddo
++  enddo
    endif
  
  ! zmax
    if (rank == nb_procs-1) then
-+!$omp target teams workdistribute
-     vx(:,:,NZ_LOCAL) = ZERO
-     vy(:,:,NZ_LOCAL) = ZERO
-     vz(:,:,NZ_LOCAL) = ZERO
-+!$omp end target teams workdistribute
+-    vx(:,:,NZ_LOCAL) = ZERO
+-    vy(:,:,NZ_LOCAL) = ZERO
+-    vz(:,:,NZ_LOCAL) = ZERO
++!$omp target teams distribute parallel do collapse(2)
++  do j = 1,NY
++  do i = 1,NX
++    vx(i,j,NZ_LOCAL) = ZERO
++    vy(i,j,NZ_LOCAL) = ZERO
++    vz(i,j,NZ_LOCAL) = ZERO
++  enddo
++  enddo
    endif
  
  ! store seismograms
@@ -340,7 +430,7 @@
      enddo
    endif
  
-@@ -1137,9 +1081,8 @@
+@@ -1137,9 +1107,8 @@
    if (rank == 0) kmin = NPOINTS_PML+1
    if (rank == nb_procs-1) kmax = NZ_LOCAL-NPOINTS_PML
  
@@ -352,16 +442,7 @@
    do k = kmin,kmax
      do j = NPOINTS_PML+1, NY-NPOINTS_PML
        do i = NPOINTS_PML+1, NX-NPOINTS_PML
-@@ -1149,7 +1092,7 @@
- ! in order to interpolate density at the right location in the staggered grid cell
- ! but in a homogeneous medium we can safely ignore it
-       total_energy_kinetic = total_energy_kinetic + 0.5d0 * rho*( &
--              vx(i,j,k)**2 + vy(i,j,k)**2 + vz(i,j,k)**2)
-+              vx(i,j,k)*vx(i,j,k) + vy(i,j,k)*vy(i,j,k) + vz(i,j,k)*vz(i,j,k))
- 
- ! add potential energy, defined as 1/2 epsilon_ij sigma_ij
- ! in principle we should interpolate the medium parameters at the right location
-@@ -1174,16 +1117,15 @@
+@@ -1174,16 +1143,15 @@
        enddo
      enddo
    enddo
@@ -382,7 +463,7 @@
  
      if (rank == rank_cut_plane) then
  
-@@ -1233,16 +1175,18 @@
+@@ -1233,16 +1201,20 @@
      print *
      call write_seismograms(sisvx,sisvy,NSTEP,NREC,DELTAT)
  
@@ -396,7 +477,9 @@
  
  ! --- end of time loop
    enddo
++  call system_clock(count1, count_rate)
 +!$omp end target data
++  print *, 'Seconds of steps 6 to', NSTEP, dble(count1 - count0) / count_rate
 +  if (rank == rank_cut_plane) then
 +  open(unit=77,file='dump.bin',access='stream',status='replace')
 +  write(77) sisvx,sisvy,total_energy,vx(:,:,1:NZ/2),vy(:,:,1:NZ/2),vz(:,:,1:NZ/2)
@@ -405,7 +488,7 @@
  
    if (rank == rank_cut_plane) then
  
-@@ -1319,7 +1263,6 @@
+@@ -1319,7 +1291,6 @@
    endif
  
  ! close MPI program
