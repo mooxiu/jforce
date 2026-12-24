@@ -1007,90 +1007,85 @@ emitLoadAsGather(Location loc, Value mappedMemref, ValueRange lIndices,
   return res;
 }
 
+// mask: if set, only the iterations where it is true store.
 static Value
 emitStoreAsScatter(Location loc, Value update, Value input, ValueRange sIndices,
-                   OpBuilder &builder,
+                   Value mask, OpBuilder &builder,
                    llvm::DenseMap<Value, affine::AffineValueMap> &maps) {
-  Value indices = nullptr;
-
-  affine::AffineValueMap updateValueMap = maps.lookup(update);
-
-  auto UTy = cast<RankedTensorType>(update.getType());
-  SmallVector<int64_t> broadcastDims(UTy.getShape().size(), -1);
-  SmallVector<int64_t> updateShape;
-  SmallVector<int64_t> scatterDimsToOperandDims;
-
-  for (auto [i, raisedIdx] : llvm::enumerate(sIndices)) {
-    auto idxMap = maps.lookup(raisedIdx);
-
-    auto Ty = cast<RankedTensorType>(raisedIdx.getType());
-
-    int64_t numIndices = Ty.getNumElements();
-    scatterDimsToOperandDims.push_back(i);
-
-    auto S = Ty.getShape();
-    updateShape.append(S.begin(), S.end());
-
-    for (auto [j, ex] : llvm::enumerate(idxMap.getAffineMap().getResults())) {
-      auto iv = getIVForExpr(idxMap, ex);
-      for (auto [updateIdx, E] :
-           llvm::enumerate(updateValueMap.getAffineMap().getResults())) {
-        Value updateIV = getIVForExpr(updateValueMap, E);
-        if (updateIV == iv) {
-          if (broadcastDims[updateIdx] != -1) {
-            continue;
-          }
-
-          broadcastDims[updateIdx] =
-              (updateShape.size() - Ty.getShape().size() + j);
-        }
+  // The iterations to store: one dim for every iv that an index depends on.
+  // Two indices can share an iv, x(i, i) = y(i) is n stores and not n * n.
+  SmallVector<Value> ivs;
+  SmallVector<int64_t> itersShape;
+  auto addIVs = [&](Value v) {
+    auto map = maps.lookup(v);
+    for (auto [size, E] :
+         llvm::zip_equal(cast<RankedTensorType>(v.getType()).getShape(),
+                         map.getAffineMap().getResults())) {
+      Value iv = getIVForExpr(map, E);
+      if (!llvm::is_contained(ivs, iv)) {
+        ivs.push_back(iv);
+        itersShape.push_back(size);
       }
     }
-
-    raisedIdx = stablehlo::ReshapeOp::create(
-        builder, loc, Ty.clone({numIndices, 1}), raisedIdx); // tensor<?x1xi64>
-
-    if (indices) {
-      int64_t indicesSize =
-                  cast<RankedTensorType>(indices.getType()).getShape()[0],
-              numDims = cast<RankedTensorType>(indices.getType()).getShape()[1],
-              newSize =
-                  cast<RankedTensorType>(raisedIdx.getType()).getShape()[0];
-
-      indices = stablehlo::BroadcastInDimOp::create(
-          builder, loc, Ty.clone({indicesSize, newSize, numDims}), indices,
-          llvm::ArrayRef<int64_t>({0, 2}));
-      indices = stablehlo::ReshapeOp::create(
-          builder, loc, Ty.clone({indicesSize * newSize, numDims}), indices);
-      raisedIdx = stablehlo::BroadcastInDimOp::create(
-          builder, loc, Ty.clone({indicesSize, newSize}), raisedIdx,
-          llvm::ArrayRef<int64_t>({1, 0}));
-      raisedIdx = stablehlo::ReshapeOp::create(
-          builder, loc, Ty.clone({indicesSize * newSize, 1}), raisedIdx);
-
-      indices = stablehlo::ConcatenateOp::create(
-          builder, loc, Ty.clone({indicesSize * newSize, numDims + 1}),
-          ValueRange{indices, raisedIdx}, 1);
-    } else {
-      indices = raisedIdx;
+  };
+  // One value for every iteration.
+  auto broadcastToIters = [&](Value v) -> Value {
+    auto map = maps.lookup(v);
+    SmallVector<int64_t> dims;
+    for (auto E : map.getAffineMap().getResults()) {
+      dims.push_back(llvm::find(ivs, getIVForExpr(map, E)) - ivs.begin());
     }
-  }
+    return stablehlo::BroadcastInDimOp::create(
+        builder, loc, cast<RankedTensorType>(v.getType()).clone(itersShape), v,
+        dims);
+  };
 
-  if (llvm::any_of(broadcastDims, [](int64_t dim) { return dim == -1; })) {
+  for (Value idx : sIndices) {
+    addIVs(idx);
+  }
+  size_t numIndexIVs = ivs.size();
+  addIVs(update);
+  if (mask) {
+    addIVs(mask);
+  } else if (ivs.size() != numIndexIVs) {
+    // Several iterations store to the same element.
     return nullptr;
   }
+  int64_t numIters = llvm::product_of(itersShape);
 
-  // Align update to the store indices.
-  update = stablehlo::BroadcastInDimOp::create(
-      builder, loc, cast<RankedTensorType>(update.getType()).clone(updateShape),
-      update, broadcastDims);
+  SmallVector<Value> indexColumns;
+  SmallVector<int64_t> scatterDimsToOperandDims;
+  for (auto [i, idx] : llvm::enumerate(sIndices)) {
+    Value perIter = broadcastToIters(idx);
+    if (mask && i == 0) {
+      // Scatter skips an update whose index is out of bounds.
+      auto idxTy = cast<RankedTensorType>(perIter.getType());
+      Value outOfBounds = stablehlo::ConstantOp::create(
+          builder, loc,
+          DenseElementsAttr::get(
+              idxTy, builder.getIntegerAttr(idxTy.getElementType(), -1)));
+      perIter = stablehlo::SelectOp::create(
+          builder, loc, broadcastToIters(mask), perIter, outOfBounds);
+    }
+    indexColumns.push_back(stablehlo::ReshapeOp::create(
+        builder, loc,
+        cast<RankedTensorType>(perIter.getType()).clone({numIters, 1}),
+        perIter));
+    scatterDimsToOperandDims.push_back(i);
+  }
+  Value indices = indexColumns.front();
+  if (indexColumns.size() > 1) {
+    indices = stablehlo::ConcatenateOp::create(
+        builder, loc,
+        cast<RankedTensorType>(indices.getType())
+            .clone({numIters, (int64_t)indexColumns.size()}),
+        indexColumns, 1);
+  }
 
+  update = broadcastToIters(update);
   update = stablehlo::ReshapeOp::create(
       builder, loc,
-      RankedTensorType::get(
-          {cast<RankedTensorType>(indices.getType()).getShape()[0]},
-          cast<RankedTensorType>(update.getType()).getElementType()),
-      update);
+      cast<RankedTensorType>(update.getType()).clone({numIters}), update);
 
   auto Ty = cast<RankedTensorType>(input.getType());
   stablehlo::ScatterOp scatter = stablehlo::ScatterOp::create(
@@ -2247,12 +2242,6 @@ tryRaisingOpToStableHLO(Operation *op, IRMapping &mapping, OpBuilder &builder,
         needsGeneralScatterGather(accessValueMap);
 
     if (emitAsScatter) {
-      // emitStoreAsScatter would drop the mask and store unconditionally.
-      if (pc.mask) {
-        return op->emitError("conditional affine.store (scatter) is not "
-                             "supported: ")
-               << *op;
-      }
       SmallVector<Value> sIndices;
       for (auto E : accessValueMap.getAffineMap().getResults()) {
         auto [expandedIndex, indexMap] = expandAffineExpr(
@@ -2266,7 +2255,7 @@ tryRaisingOpToStableHLO(Operation *op, IRMapping &mapping, OpBuilder &builder,
 
       Value res = emitStoreAsScatter(
           rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-          update, operand, sIndices, builder, maps);
+          update, operand, sIndices, pc.mask, builder, maps);
       if (!res) {
         auto err = op->emitError("affine.store (scatter) is dependent on "
                                  "less dims than stored value: ")
@@ -2804,7 +2793,8 @@ tryRaisingOpToStableHLO(Operation *op, IRMapping &mapping, OpBuilder &builder,
 
     Value res = emitStoreAsScatter(
         rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-        mapping.lookup(value), mapping.lookup(memref), sIndices, builder, maps);
+        mapping.lookup(value), mapping.lookup(memref), sIndices, pc.mask,
+        builder, maps);
     if (!res) {
       return op->emitError(
                  "memref.store is dependent on less dims than stored value: ")
