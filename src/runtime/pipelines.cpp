@@ -12,6 +12,7 @@
 void createLowerToFixedShapedIRPipeline(PassManager& pm) {
   auto &nestedPMPhase1 = pm.nest<mlir::func::FuncOp>();
   // nestedPMPhase1.addPass(xla_jit::createCleanTempsPass());
+  nestedPMPhase1.addPass(xla_jit::createDescriptorArgsPass());
   nestedPMPhase1.addPass(createCanonicalizerPass());
   nestedPMPhase1.addPass(xla_jit::createAnnotatePass());
   nestedPMPhase1.addPass(xla_jit::createPropagateConstantsPass());

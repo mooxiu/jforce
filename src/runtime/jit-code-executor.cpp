@@ -127,9 +127,11 @@ int64_t __botw_jit_code(void *JitCode, int64_t NumArgs, void **TgtArgs,
   NumHostArgs -= 1;
 
   // The host arrays have one entry per map, TgtArgs one per kernel argument.
-  // e.g. an allocatable array has two maps, its descriptor and its data, and
-  // only the descriptor is an argument. Keep the entries of the arguments, so
-  // that index i means the same argument in all arrays.
+  // e.g. an allocatable array has several maps, for its descriptor and its
+  // data, and only the descriptor is an argument. Keep the entries of the
+  // arguments, so that index i means the same argument in all arrays.
+  // These are copies: getOrCompileKernel replaces the descriptors.
+  llvm::SmallVector<void *> paramTgts(TgtArgs, TgtArgs + NumArgs);
   llvm::SmallVector<void *> paramPtrs;
   llvm::SmallVector<int64_t> paramSizes, paramTypes;
   for (int64_t i = 0; i < NumHostArgs; i++) {
@@ -151,14 +153,15 @@ int64_t __botw_jit_code(void *JitCode, int64_t NumArgs, void **TgtArgs,
   {
     PROFILE_SCOPE("lookup", Phase::KERNEL_LOOKUP);
     l2Cache =
-        jm.getOrCompileKernel(JitCode, NumArgs, TgtArgs, paramSizes.data(),
-                              paramPtrs.data(), paramTypes.data());
+        jm.getOrCompileKernel(JitCode, NumArgs, paramTgts.data(),
+                              paramSizes.data(), paramPtrs.data(),
+                              paramTypes.data());
   }
   assert(l2Cache);
   jm.recordLaunch(l2Cache, NumArgs, paramPtrs.data(), paramTypes.data());
   auto newArgs =
       assembleXLAFuncArgs(l2Cache->kernelFuncTypes, l2Cache->trimmedArgs,
-                          NumArgs, paramTypes.data(), TgtArgs);
+                          NumArgs, paramTypes.data(), paramTgts.data());
   auto launchArgs =
       (struct KernelArgs){.inputArgCount = unsigned(newArgs.size()),
                           .inputArgs = newArgs.data(),

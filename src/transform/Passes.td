@@ -15,6 +15,12 @@ def CleanTempsPass : Pass<"jforce-clean-temps", "::mlir::func::FuncOp"> {
   let summary = "Fold redeclared variables and unused temporaries in HLFIR";
 }
 
+def DescriptorArgsPass
+    : Pass<"jforce-descriptor-args", "::mlir::func::FuncOp"> {
+  let summary = "Replace array descriptors with explicit-shape arrays";
+  let dependentDialects = ["::mlir::arith::ArithDialect"];
+}
+
 def AnnotatePass : Pass<"jforce-annotate", "::mlir::func::FuncOp"> {
   let summary = "Mark the arguments that determine array shapes";
 }

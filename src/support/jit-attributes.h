@@ -10,6 +10,10 @@
 
 #define JIT_SHAPE_ARG_ATTR_NAME "jit.shape_arg"
 
+/// Lower bound and extent of each dim, read from the descriptor of an array.
+/// e.g. {0, 6, -1, 5} for a(0:5,-1:3). DescriptorArgsPass uses and removes it.
+#define JIT_ARRAY_BOUNDS_ATTR_NAME "jit.array_bounds"
+
 /// A by-value argument the kernel never reads: its only use is returning it as
 /// is (see MarkDeadArgsPass). The runtime erases it before compiling.
 #define JIT_DEAD_ARG_ATTR_NAME "jit.dead_arg"

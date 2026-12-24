@@ -18,6 +18,7 @@ add_library(JitTransforms STATIC
   MemOpsFoldingPass.cpp
   CleanTempsPass.cpp
   AnnotatePass.cpp
+  DescriptorArgsPass.cpp
   AliasingPass.cpp
   MarkDeadArgsPass.cpp
   ShapeInferPass.cpp

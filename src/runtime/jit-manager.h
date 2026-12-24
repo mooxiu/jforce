@@ -42,7 +42,15 @@ struct L1JitMetas {
   // so the value goes into the L2 key and the argument is trimmed from the
   // compiled kernel, e.g. n in `do i = 1, n`.
   llvm::DenseMap<uint32_t, bool> shapeArgInfoMap;
+
+  // The arguments that are the descriptor of an array: allocatable, pointer
+  // and assumed-shape arrays.
+  llvm::BitVector descriptorArgs;
 };
+
+// Lower bound and extent of each dim, e.g. {0, 6, -1, 5} for a(0:5,-1:3).
+// Empty if the argument has no descriptor.
+using ArrayBounds = llvm::SmallVector<int64_t>;
 
 struct L2JitMetas {
   PJRT_LoadedExecutable *exe;
@@ -90,7 +98,8 @@ public:
   llvm::SmallVector<uint64_t, 128>
   getL2JitMetasKey(int64_t NumArgs, void **TgtArgs, int64_t *ArgSizes,
                    void *JitCode,
-                   const llvm::DenseMap<uint32_t, bool> &shapeArgInfoMap);
+                   const llvm::DenseMap<uint32_t, bool> &shapeArgInfoMap,
+                   llvm::ArrayRef<ArrayBounds> arrayBounds);
   L2JitMetas *tryGetL2JitMetas(llvm::SmallVector<uint64_t, 128> &key);
   L2JitMetas *insertL2CacheAndReturn(
       const llvm::SmallVector<uint64_t, 128> &key, L2JitMetas &&l2Cache,
@@ -216,7 +225,9 @@ private:
                                const L1JitMetas *l1);
   mlir::OwningOpRef<mlir::ModuleOp>
   preprocessModuleOp(mlir::ModuleOp source, int64_t NumArgs, void **TgtArgs,
-                     void **ArgPtrs, int64_t *ArgSizes, int64_t *ArgTypes);
+                     void **ArgPtrs, int64_t *ArgSizes, int64_t *ArgTypes,
+                     llvm::ArrayRef<ArrayBounds> arrayBounds);
+  L1JitMetas parseKernel(void *JitCode);
   void destroyLoadedExecutable(PJRT_LoadedExecutable *exe);
   // Add the device mesh to the module.
   mlir::ModuleOp annotateDeviceMeshInfo(mlir::ModuleOp moduleOp);
@@ -241,6 +252,8 @@ public:
   static JitManager &getInstance();
   static std::string getErrMsg(const PJRT_Api *api, PJRT_Error *err);
 
+  // Also replaces every array descriptor in TgtArgs, ArgPtrs and ArgSizes with
+  // the array itself.
   L2JitMetas *getOrCompileKernel(void *JitCode, int64_t NumArgs, void **TgtArgs,
                                  int64_t *ArgSizes, void **ArgPtrs,
                                  int64_t *ArgTypes);
