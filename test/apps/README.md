@@ -87,7 +87,7 @@ Every item has a program in `small/gaps/`; move it to `small/` when it works.
 | `depend` on `target update` | `update_depend` | plain flang cannot compile it either |
 | `parallel private(t)` with two loops | `private_two_loops` | |
 | host `parallel do` with an `if` inside | `host_parallel_if` | rejected with `--jit-workdistribute`, although it stays on the host |
-| `target update` of a section that is not contiguous | `noncontiguous_update` | **wrong result without an error**: a contiguous range of the same size is transferred |
+| `target update` of a section that is not contiguous | `noncontiguous_update` | **wrong result without an error**: a contiguous range of the same size is transferred. Plain flang has the same bug |
 
 **Fundamental**
 
