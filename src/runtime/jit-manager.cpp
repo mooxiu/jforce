@@ -1,6 +1,7 @@
 #include "jit-manager.h"
 #include "../support/profiler.h"
 #include "../support/utilities.h"
+#include "../transform/Passes.h"
 #include "flang/Optimizer/Dialect/FIRDialect.h"
 #include "flang/Optimizer/HLFIR/HLFIRDialect.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
@@ -538,6 +539,20 @@ JitManager::createL2JitMetas(const llvm::SmallVector<uint64_t, 128> &key,
   moduleOp = annotateDeviceMeshInfo(moduleOp);
   KernelIOShardings ioShardings =
       annotatePlan(kernelFunc, plan, sharder->meshName);
+  // Only for split arrays, one GPU would compute more. Not under a plan with
+  // constraints on the op results: they are for the ops before the rewrite.
+  auto isSplit = [](const TensorSharding &sharding) {
+    return llvm::any_of(sharding,
+                        [](const DimSharding &dim) { return !dim.empty(); });
+  };
+  if (isShardyMode() && llvm::any_of(plan.args, isSplit)) {
+    mlir::PassManager pm(&this->context);
+    pm.addNestedPass<func::FuncOp>(xla_jit::createOptimizeCommunicationPass());
+    if (mlir::failed(pm.run(moduleOp))) {
+      llvm::errs() << "Optimizing the communication failed!\n";
+      std::exit(EXIT_FAILURE);
+    }
+  }
   // After the flow and the plan, which index the arguments before trimming.
   llvm::BitVector trimmedArgs =
       trimArgs(kernelFunc, l1->shapeArgInfoMap, ioShardings);

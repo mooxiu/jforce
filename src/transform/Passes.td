@@ -196,4 +196,22 @@ def TrimArgsPass : Pass<"jforce-trim-args", "::mlir::func::FuncOp"> {
   let summary = "Remove the arguments the kernel does not read (deprecated)";
 }
 
+def StencilOptimizationPass : Pass<"jforce-stencil-optimization", "::mlir::func::FuncOp"> {
+  let summary = "Optimize stencil logic to avoid all-gather";
+  let options = [
+    Option<"minWrittenFraction", "min-written-fraction", "double",
+           /*default=*/"0.75",
+           "Rewrite only updates that write at least this fraction of the "
+           "array (0: any size)">
+  ];
+}
+
+def OptimizeCommunicationPass : Pass<"jforce-optimize-communication", "::mlir::func::FuncOp"> {
+  let summary = "Align stencil updates with the shards of the array, for split arrays";
+  let options = [
+    Option<"maxExtraPercent", "max-extra-percent", "int", /*default=*/"100",
+           "Rewrite only updates whose array has at most this many percent "
+           "more elements than they write">
+  ];
+}
 #endif // JFORCE_TRANSFORM_PASSES_TD
