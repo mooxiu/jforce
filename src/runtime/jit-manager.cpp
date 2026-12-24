@@ -688,6 +688,21 @@ void JitManager::prepareInputBuffers(
     if (arg.isLiteral) {
       continue;
     }
+    // The kernel may write to arg, so no other cached tensor may share its
+    // memory, e.g. k1(a(1,3)) after k2(a). Two args of this launch can only
+    // share memory that is not written to (a rule of Fortran).
+    size_t argBytes = getDTypeSizeInByte(arg.dtype);
+    for (int64_t dimSize : arg.shape) {
+      argBytes *= dimSize;
+    }
+    for (auto [dataSrc, cachedSize] :
+         deviceManager.deviceBuffersCache.findOverlapping(arg.data, argBytes)) {
+      if (dataSrc != arg.data) {
+        deviceManager.writeBack(dataSrc);
+        deviceManager.deviceBuffersCache.deleteEntry(dataSrc,
+                                                     deviceManager.api_);
+      }
+    }
     auto cached = deviceManager.deviceBuffersCache.getBuffers(arg.data);
     if (!cached.has_value()) {
       continue;
