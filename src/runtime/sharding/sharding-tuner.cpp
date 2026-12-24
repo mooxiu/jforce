@@ -552,7 +552,7 @@ static bool isNaiveMode() {
 
 // Evaluation baseline (JFORCE_SHARDING=shardy): kernel arguments get their
 // naive layout, op results are left to Shardy's propagation in XLA.
-static bool isShardyMode() {
+bool isShardyMode() {
   const char *mode = std::getenv("JFORCE_SHARDING");
   return mode && llvm::StringRef(mode) == "shardy";
 }

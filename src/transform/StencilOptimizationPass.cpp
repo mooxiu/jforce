@@ -71,7 +71,10 @@ createDynUpSliceBox(stablehlo::DynamicUpdateSliceOp dop) {
 }
 
 struct StencilUpdateOps : OpRewritePattern<stablehlo::DynamicUpdateSliceOp> {
-  using OpRewritePattern::OpRewritePattern;
+  double minWrittenFraction;
+
+  StencilUpdateOps(MLIRContext *ctx, double minWrittenFraction)
+      : OpRewritePattern(ctx), minWrittenFraction(minWrittenFraction) {}
 
   // suppose we have something like:
   // ```
@@ -196,6 +199,15 @@ struct StencilUpdateOps : OpRewritePattern<stablehlo::DynamicUpdateSliceOp> {
       return failure();
     }
 
+    // The select reads and writes the whole array, however little is written:
+    // on one GPU, writing a fraction f of it gets up to 1/f times slower.
+    // E.g. b(2,:) = a(3,:) on 12000x12000: 65 us -> 1670 us.
+    int64_t arrayElements = ShapedType::getNumElements(boxOpt->arraySizes);
+    int64_t writtenElements = ShapedType::getNumElements(boxOpt->updateSizes);
+    if (writtenElements < minWrittenFraction * arrayElements) {
+      return failure();
+    }
+
     llvm::DenseSet<Value> visited;
     if (defBySlice(dynamicUpdateSliceOp.getUpdate(), visited)) {
       // padding
@@ -215,12 +227,13 @@ struct StencilUpdateOps : OpRewritePattern<stablehlo::DynamicUpdateSliceOp> {
 struct StencilOptimizationPass
     : public xla_jit::impl::StencilOptimizationPassBase<
           StencilOptimizationPass> {
+  using StencilOptimizationPassBase::StencilOptimizationPassBase;
 
   void runOnOperation() override {
     func::FuncOp funcOp = getOperation();
     MLIRContext *ctx = getOperation()->getContext();
     RewritePatternSet patterns(ctx);
-    patterns.add<StencilUpdateOps>(ctx);
+    patterns.add<StencilUpdateOps>(ctx, minWrittenFraction);
 
     GreedyRewriteConfig config;
     config.enableFolding();
