@@ -339,7 +339,9 @@ struct FoldSCFIfPass
     auto ctx = getOperation()->getContext();
     IRRewriter rewriter(funcOp.getContext());
     processLiftStoreOps(funcOp, rewriter);
-    process(funcOp, rewriter);
+    // process() folds one scf.if.
+    while (process(funcOp, rewriter)) {
+    }
     return;
   }
 };

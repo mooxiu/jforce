@@ -6983,6 +6983,9 @@ static bool isLoopMemoryParallel(AffineForOp forOp) {
 
   // Collect all load and store ops in loop nest rooted at 'forOp'.
   SmallVector<Operation *, 8> loadAndStoreOps;
+  // Loads with an index that is not affine, e.g. x(idx(i)).
+  SmallVector<memref::LoadOp> indirectLoads;
+  llvm::SmallPtrSet<Value, 8> writtenMemRefs;
   auto walkResult = forOp.walk([&](Operation *op) -> WalkResult {
     if (auto readOp = dyn_cast<AffineReadOpInterface>(op)) {
       // Memrefs that are allocated inside `forOp` need not be considered.
@@ -6990,8 +6993,12 @@ static bool isLoopMemoryParallel(AffineForOp forOp) {
         loadAndStoreOps.push_back(op);
     } else if (auto writeOp = dyn_cast<AffineWriteOpInterface>(op)) {
       // Filter out stores the same way as above.
-      if (!isLocallyDefined(writeOp.getMemRef(), forOp))
+      if (!isLocallyDefined(writeOp.getMemRef(), forOp)) {
         loadAndStoreOps.push_back(op);
+        writtenMemRefs.insert(writeOp.getMemRef());
+      }
+    } else if (auto loadOp = dyn_cast<memref::LoadOp>(op)) {
+      indirectLoads.push_back(loadOp);
     } else if (!isStructural(op) &&
                !hasSingleEffect<MemoryEffects::Allocate>(op) &&
                !isMemoryEffectFree(op)) {
@@ -7006,6 +7013,14 @@ static bool isLoopMemoryParallel(AffineForOp forOp) {
   // Stop early if the loop has unknown ops with side effects.
   if (walkResult.wasInterrupted())
     return false;
+
+  // An indirect load may read any element, so it is only independent of the
+  // other iterations if the loop does not write the array.
+  if (llvm::any_of(indirectLoads, [&](memref::LoadOp loadOp) {
+        return writtenMemRefs.contains(loadOp.getMemRef());
+      })) {
+    return false;
+  }
 
   // Dep check depth would be number of enclosing loops + 1.
   unsigned depth = getNestingDepth(forOp) + 1;

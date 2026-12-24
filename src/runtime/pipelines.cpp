@@ -59,6 +59,8 @@ void createLowerToAffineIRPipeline(PassManager& pm) {
   nestedPMPhase2.addPass(xla_jit::createPolygeistMem2RegPass());
   nestedPMPhase2.addPass(createCanonicalizerPass());
   nestedPMPhase2.addPass(xla_jit::createLoopSinkingPass());
+  // if (x(i) < m) m = x(i) loads x(i) twice, a minimum has one load.
+  nestedPMPhase2.addPass(createCSEPass());
   nestedPMPhase2.addPass(xla_jit::createRecognizeMinMaxPass());
   // pm.addPass(xla_jit::createAffineCFGPass());
 } 
@@ -71,6 +73,8 @@ void createTranslateToStableHLOPipeline(PassManager& pm) {
   // store/load on the alloca in the block that defines it; Mem2Reg removes
   // those so raising sees no memref.alloca.
   pm.addNestedPass<mlir::func::FuncOp>(xla_jit::createPolygeistMem2RegPass());
+  // A loop that was serial because of such an alloca can be parallel now.
+  pm.addPass(xla_jit::createAffineCFGPass());
   pm.addPass(xla_jit::createAffineToStableHLORaisingPass());
   auto &nestedPMPhase3 = pm.nest<mlir::func::FuncOp>();
   nestedPMPhase3.addPass(xla_jit::createArithRaisingPass());
