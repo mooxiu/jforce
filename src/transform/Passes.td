@@ -39,6 +39,11 @@ def FoldRepeatConversionsPass
   let summary = "Fold a fir.convert that is converted back after fir.declare";
 }
 
+def PrivatizeScalarsPass
+    : Pass<"jforce-privatize-scalars", "::mlir::func::FuncOp"> {
+  let summary = "Give every iteration its own copy of a private scalar";
+}
+
 def CleanFIRLoopPass : Pass<"jforce-clean-fir-loop", "::mlir::func::FuncOp"> {
   let summary = "Remove iter_args and negative steps from fir.do_loop";
   let dependentDialects = [

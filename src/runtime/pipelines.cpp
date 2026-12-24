@@ -28,6 +28,7 @@ void createLowerToAffineIRPipeline(PassManager& pm) {
   pm.addPass(hlfir::createConvertHLFIRtoFIR());
   auto &nestedPMPhase2 = pm.nest<mlir::func::FuncOp>();
   // To FIR
+  nestedPMPhase2.addPass(xla_jit::createPrivatizeScalarsPass());
   nestedPMPhase2.addPass(xla_jit::createFoldRepeatConversionsPass());
   nestedPMPhase2.addPass(createCanonicalizerPass());
   nestedPMPhase2.addPass(createLoopInvariantCodeMotionPass());

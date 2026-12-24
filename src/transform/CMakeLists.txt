@@ -26,6 +26,7 @@ add_library(JitTransforms STATIC
   WorkdistributeToStableHLOPass.cpp
   TranslatePass.cpp # INFO: intend to replace WorkdistributeToStableHLOPass.cpp 
   CleanFIRLoopPass.cpp
+  PrivatizeScalarsPass.cpp
   OptimizingMemOpsPass.cpp
   CleanFIROpsPass.cpp
   OutlineAffinePass.cpp
