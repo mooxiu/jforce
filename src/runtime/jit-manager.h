@@ -111,6 +111,15 @@ struct DeviceBufferSlot {
   // size in byte of those stored in this buffer.
   // e.g., f64 -> 8
   size_t elementSize = 0;
+
+  // Size in byte of the complete tensor.
+  size_t getFullBytes() const {
+    size_t bytes = elementSize;
+    for (int64_t dimSize : fullShape) {
+      bytes *= dimSize;
+    }
+    return bytes;
+  }
 };
 
 class DeviceBuffersCache {
@@ -121,6 +130,10 @@ private:
 public:
   std::optional<std::vector<DeviceBufferSlot>> getBuffers(void *dataSrc);
   std::optional<DeviceBufferSlot> getBuffer(void *dataSrc, int devIdx);
+  // Address and size in byte of every cached tensor that shares memory with
+  // [begin, begin + size).
+  std::vector<std::pair<void *, size_t>> findOverlapping(void *begin,
+                                                         size_t size);
   DeviceBufferSlot tryInsertOrUpdate(const PJRT_Api *api, void *dataSrc,
                                      int devIdx, int devCount,
                                      DeviceBufferSlot slot);
@@ -136,6 +149,8 @@ private:
   TargetDeviceType targetDeviceTy_;
   llvm::SmallVector<PJRT_Device *> pjrtDevices_ = {};
   DeviceBuffersCache deviceBuffersCache;
+  // Copy a cached tensor back to its host address. The cache keeps it.
+  void writeBack(void *dataSrc);
 
   // forged tgtPtr in host side -> vec{dev0Buffer, dev1Buffer, ....}
   // std::unordered_map<void *, std::vector<PJRT_Buffer *>> deviceBuffersMap;
