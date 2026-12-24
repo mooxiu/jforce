@@ -1596,9 +1596,8 @@ static LogicalResult tryRaisingParallelOpToStableHLO(
       SmallVector<int64_t> dims_to_reduce;
       for (auto &&[i, expr] :
            llvm::enumerate(outputMap.getAffineMap().getResults())) {
-        auto dim = cast<AffineDimExpr>(expr);
-        auto operand =
-            dyn_cast<BlockArgument>(outputMap.getOperands()[dim.getPosition()]);
+        // The index may be shifted, e.g. d0 - 1 for a sum of x(i-1,t) over t.
+        auto operand = dyn_cast<BlockArgument>(getIVForExpr(outputMap, expr));
         if (!operand)
           continue;
         if (operand.getOwner()->getParentOp() == pforOp)
@@ -1620,9 +1619,7 @@ static LogicalResult tryRaisingParallelOpToStableHLO(
       SmallVector<AffineExpr> newExprs;
       for (auto &&[i, expr] :
            llvm::enumerate(outputMap.getAffineMap().getResults())) {
-        auto dim = cast<AffineDimExpr>(expr);
-        auto operand =
-            dyn_cast<BlockArgument>(outputMap.getOperands()[dim.getPosition()]);
+        auto operand = dyn_cast<BlockArgument>(getIVForExpr(outputMap, expr));
         if (!operand)
           continue;
         if (operand.getOwner()->getParentOp() == pforOp)
