@@ -1975,17 +1975,32 @@ tryRaisingOpToStableHLO(Operation *op, IRMapping &mapping, OpBuilder &builder,
 
     if (dynIndices) {
       SmallVector<Value> startIndices;
+      // As in the static case below, pad where the slice of a parallel iv leaves
+      // the array, e.g. x(i-1) under `if (i >= 2)`. dynamic_slice would move
+      // the start back into the array and shift every element.
+      SmallVector<int64_t> padLow, padHigh;
 
-      for (auto E : accessValueMap.getAffineMap().getResults()) {
+      for (auto [E, sz] : llvm::zip_equal(
+               accessValueMap.getAffineMap().getResults(),
+               cast<RankedTensorType>(inputTen.getType()).getShape())) {
         AffineExpr exprToEmit = E;
+        int64_t pLow = 0, pHigh = 0;
         if (!E.isSymbolicOrConstant()) {
           auto iv = getIVForExpr(accessValueMap, E);
           if (pc.isParallelIV(iv)) {
             auto r = computeExprRange(accessValueMap, E);
             auto lb = r->step < 0 ? r->ub - r->step : r->lb;
-            exprToEmit = mlir::getAffineConstantExpr(lb, iv.getContext());
+            auto ub = r->step < 0 ? r->lb - r->step : r->ub;
+            pLow = std::max<int64_t>(0, -lb);
+            pHigh = ShapedType::isDynamic(sz)
+                        ? 0
+                        : std::max<int64_t>(0, ub - sz);
+            exprToEmit =
+                mlir::getAffineConstantExpr(lb + pLow, iv.getContext());
           }
         }
+        padLow.push_back(pLow);
+        padHigh.push_back(pHigh);
 
         auto [startIndex, _] = expandAffineExpr(
             builder,
@@ -1994,6 +2009,21 @@ tryRaisingOpToStableHLO(Operation *op, IRMapping &mapping, OpBuilder &builder,
             accessValueMap.getAffineMap().getNumDims(), pc);
 
         startIndices.push_back(startIndex);
+      }
+
+      auto needsPad = [](int64_t p) { return p != 0; };
+      if (llvm::any_of(padLow, needsPad) || llvm::any_of(padHigh, needsPad)) {
+        auto elemTy = RankedTensorType::get(
+            {}, cast<RankedTensorType>(inputTen.getType()).getElementType());
+        auto padVal = stablehlo::ConstantOp::create(
+            builder,
+            rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
+            elemTy, cast<ElementsAttr>(builder.getZeroAttr(elemTy)));
+        inputTen = stablehlo::PadOp::create(
+            builder,
+            rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
+            inputTen, padVal, padLow, padHigh,
+            SmallVector<int64_t>(padLow.size(), 0));
       }
 
       newVal = stablehlo::DynamicSliceOp::create(

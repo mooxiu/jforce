@@ -1,6 +1,7 @@
 // RUN: split-file %s %t
 // RUN: %jforce-opt %t/order.mlir --enzyme-affine-to-stablehlo | FileCheck %s --check-prefix=ORDER
 // RUN: %jforce-opt %t/store-outside.mlir --enzyme-affine-to-stablehlo | FileCheck %s --check-prefix=STORE
+// RUN: %jforce-opt %t/load-outside.mlir --enzyme-affine-to-stablehlo | FileCheck %s --check-prefix=LOAD
 
 // A store under affine.if becomes select(mask, new, old) and is written back
 // with a dynamic_update_slice.
@@ -35,6 +36,24 @@ func.func @store_outside(%x: memref<7xf64>, %y: memref<7xf64>) {
     affine.if affine_set<(d0) : (d0 - 1 >= 0)>(%i) {
       %0 = affine.load %x[%i] : memref<7xf64>
       affine.store %0, %y[%i - 1] : memref<7xf64>
+    }
+  }
+  return
+}
+
+//--- load-outside.mlir
+// if (i >= 2) y(i, t) = x(i-1, t) with a serial loop over t: x is read with a
+// dynamic_slice, which would move a start of -1 to 0.
+// LOAD-LABEL: func.func private @load_outside_raised(
+// LOAD:         %[[PAD:.*]] = stablehlo.pad %arg0, %{{.*}}, low = [0, 1], high = [0, 0], interior = [0, 0] : (tensor<4x7xf64>, tensor<f64>) -> tensor<4x8xf64>
+// LOAD:         stablehlo.dynamic_slice %[[PAD]], %{{.*}}, sizes = [4, 7]
+func.func @load_outside(%x: memref<4x7xf64>, %y: memref<4x7xf64>) {
+  affine.parallel (%i) = (0) to (7) {
+    affine.for %t = 0 to 4 {
+      affine.if affine_set<(d0) : (d0 - 1 >= 0)>(%i) {
+        %0 = affine.load %x[%t, %i - 1] : memref<4x7xf64>
+        affine.store %0, %y[%t, %i] : memref<4x7xf64>
+      }
     }
   }
   return
