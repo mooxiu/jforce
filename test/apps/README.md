@@ -52,7 +52,7 @@ jforce, which is not a result, only a test of everything else in them.
 |---|---|---|
 | RI-MP2 | one array is passed as two arguments (`same_array_twice`) | jforce |
 | Nekbone | same, in `glsc3(r,c,r,n)` | jforce |
-| miniWeather | private arrays; then two arrays passed twice | flang, jforce |
+| miniWeather | private arrays, `nowait`, `target update` with `depend`; then arrays passed twice | flang, jforce |
 | CloverLeaf | 9 of 15 kernel files work. `PdV`, `advec_mom` and `advec_cell` have an `if` around the loops (`runtime_if`), `generate_chunk` and `update_halo` are not flattened, `field_summary` loses its sums (see below) | jforce, flang |
 | PRK stencil (default), transpose | `min()` in the bounds of tiles (`tiled`), private arrays (`private_array`) | jforce, flang |
 | PRK dgemm | host `parallel do` with an `if` (`host_parallel_if`) | flang |
@@ -83,6 +83,8 @@ Every item has a program in `small/gaps/`; move it to `small/` when it works.
 |---|---|---|
 | `do concurrent` | `do_concurrent` | FlattenTarget.cpp:75 asserts integer loop bounds, these are `index`. Looks small |
 | private arrays | `private_array` | |
+| `nowait` or `depend` on a target region | `target_nowait` | `llvm_unreachable("JIT target with task unsupported")` in OMPIRBuilder. Launches wait for their end anyway, so running the regions in program order would be correct |
+| `depend` on `target update` | `update_depend` | plain flang cannot compile it either |
 | `parallel private(t)` with two loops | `private_two_loops` | |
 | host `parallel do` with an `if` inside | `host_parallel_if` | rejected with `--jit-workdistribute`, although it stays on the host |
 | `target update` of a section that is not contiguous | `noncontiguous_update` | **wrong result without an error**: a contiguous range of the same size is transferred |
