@@ -647,9 +647,11 @@ static void translateOperation(
         auto memRef = declareOp.getMemref();
         assert(state.referenceMap.contains(memRef));
         assert(declareOp.getNumResults() == 2);
+        // Copy first: inserting a new key can reallocate the map, and at()
+        // returns a reference into it.
+        RefValue ref = state.referenceMap.at(memRef);
         for (int i = 0; i < declareOp.getNumResults(); i++) {
-          auto result = declareOp.getResult(i);
-          state.referenceMap[result] = state.referenceMap.at(memRef);
+          state.referenceMap[declareOp.getResult(i)] = ref;
         }
       })
       .Case([&](hlfir::AssignOp assignOp) {
@@ -780,7 +782,8 @@ static void translateOperation(
           })
       .Case([&](hlfir::NoReassocOp nop) {
         assert(state.valueMap.contains(nop.getOperand()));
-        state.valueMap[nop.getResult()] = state.valueMap.at(nop.getOperand());
+        Value operand = state.valueMap.at(nop.getOperand());
+        state.valueMap[nop.getResult()] = operand;
       })
       .Case([&](hlfir::AsExprOp asExprOp) {
         // Read the whole variable as a value. `move` only says who frees the
@@ -967,8 +970,8 @@ static void translateOperation(
       })
       .Case([&](fir::DeclareOp declareOp) {
         assert(state.referenceMap.contains(declareOp.getMemref()));
-        state.referenceMap[declareOp.getResult()] =
-            state.referenceMap.at(declareOp.getMemref());
+        RefValue ref = state.referenceMap.at(declareOp.getMemref());
+        state.referenceMap[declareOp.getResult()] = ref;
       })
       .Case([&](fir::ConvertOp convertOp) {
         auto isReferenceLike = [](Type type) -> bool {
@@ -985,7 +988,8 @@ static void translateOperation(
         if (isReferenceLike(convertFrom.getType()) &&
             isReferenceLike(convertTo.getType())) {
           assert(state.referenceMap.contains(convertFrom));
-          state.referenceMap[convertTo] = state.referenceMap.at(convertFrom);
+          RefValue ref = state.referenceMap.at(convertFrom);
+          state.referenceMap[convertTo] = ref;
         } else {
           assert(!isReferenceLike(convertFrom.getType()));
           assert(!isReferenceLike(convertTo.getType()));
