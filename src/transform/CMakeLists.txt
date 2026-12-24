@@ -71,6 +71,7 @@ target_link_libraries(JitTransforms
     MLIRShapeDialect
     MLIRQuantDialect
     MLIRMathDialect
+    MLIRMathTransforms
     MLIRArithDialect
     MLIRGPUDialect
     MLIRIR
