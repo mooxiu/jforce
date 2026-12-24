@@ -159,6 +159,9 @@ static Type toStableHLOElementType(Type type) {
   if (type.isIndex()) {
     return IntegerType::get(type.getContext(), 64);
   }
+  if (auto logicalTy = dyn_cast<fir::LogicalType>(type)) {
+    return IntegerType::get(type.getContext(), 8 * logicalTy.getFKind());
+  }
   return type;
 }
 

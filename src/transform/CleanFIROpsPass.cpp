@@ -34,6 +34,31 @@ struct ReplaceFIRNoReassoc: OpRewritePattern<fir::NoReassocOp> {
 
 
 // cases like %182 = fir.convert %29 : (!fir.ref<f64>) -> memref<f64>, might be in a if-else condition or in a loop
+// A logical argument is loaded as an integer:
+//   %1 = fir.bitcast %0 : (i32) -> !fir.logical<4>
+//   %2 = fir.convert %1 : (!fir.logical<4>) -> i1
+// becomes
+//   %2 = arith.cmpi ne, %0, %c0_i32 : i32
+struct ReplaceLogicalLoad : OpRewritePattern<fir::ConvertOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(fir::ConvertOp op,
+                                PatternRewriter &rewriter) const final {
+    auto bitcastOp = op.getValue().getDefiningOp<fir::BitcastOp>();
+    if (!bitcastOp || !op.getType().isInteger(1) ||
+        !isa<fir::LogicalType>(bitcastOp.getType()) ||
+        !isa<IntegerType>(bitcastOp.getValue().getType())) {
+      return failure();
+    }
+    Value value = bitcastOp.getValue();
+    auto zero = arith::ConstantOp::create(rewriter, op.getLoc(),
+                                          rewriter.getZeroAttr(value.getType()));
+    rewriter.replaceOpWithNewOp<arith::CmpIOp>(op, arith::CmpIPredicate::ne,
+                                               value, zero);
+    return success();
+  }
+};
+
 struct HositFIRConvertOps: OpRewritePattern<fir::ConvertOp> {
   using OpRewritePattern::OpRewritePattern;
 
@@ -163,6 +188,7 @@ struct CleanFIROpsPass
 
     RewritePatternSet patterns(ctx);
     patterns.add<ReplaceFIRConvertOps>(ctx);
+    patterns.add<ReplaceLogicalLoad>(ctx);
     patterns.add<ReplaceFIRNoReassoc>(ctx);
     patterns.add<HositFIRConvertOps>(ctx);
     GreedyRewriteConfig config;
