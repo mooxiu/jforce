@@ -1,0 +1,175 @@
+--- a/src/cg.f
++++ b/src/cg.f
+@@ -1,5 +1,5 @@
+ c-----------------------------------------------------------------------
+-      subroutine cg(x,f,g,c,r,w,p,z,n,niter,flop_cg)
++      subroutine cg_host(x,f,g,c,r,w,p,z,n,niter,flop_cg)
+       include 'SIZE'
+ 
+ c     Solve Ax=f where A is SPD and is invoked by ax()
+--- a/src/cg_omp.f
++++ b/src/cg_omp.f
+@@ -0,0 +1,137 @@
++c     Nekbone CG with OpenMP target. The gather-scatter (dssum) is a C
++c     library and stays on the host.
++      subroutine copy_t(a,b,n)
++      real a(n),b(n)
++!$omp target teams distribute parallel do
++      do i=1,n
++         a(i)=b(i)
++      enddo
++      end
++      subroutine add2s1_t(a,b,c1,n)
++      real a(n),b(n)
++!$omp target teams distribute parallel do
++      do i=1,n
++         a(i)=c1*a(i)+b(i)
++      enddo
++      end
++      subroutine add2s2_t(a,b,c1,n)
++      real a(n),b(n)
++!$omp target teams distribute parallel do
++      do i=1,n
++         a(i)=a(i)+c1*b(i)
++      enddo
++      end
++      function glsc3_t(a,b,mult,n)
++      real a(n),b(n),mult(n),glsc3_t,tmp
++      tmp=0.0
++!$omp target teams distribute parallel do reduction(+:tmp)
++      do i=1,n
++         tmp=tmp+a(i)*b(i)*mult(i)
++      enddo
++      glsc3_t=tmp
++      end
++c     glsc3(r,r,c,n): jforce cannot pass one array to two arguments
++      function glsc2_t(a,mult,n)
++      real a(n),mult(n),glsc2_t,tmp
++      tmp=0.0
++!$omp target teams distribute parallel do reduction(+:tmp)
++      do i=1,n
++         tmp=tmp+a(i)*a(i)*mult(i)
++      enddo
++      glsc2_t=tmp
++      end
++      subroutine maskit_t(w,pmask,m,n)
++      real w(n),pmask(m)
++!$omp target teams distribute parallel do private(k)
++      do i=1,m
++         k=pmask(i)
++         w(k)=0.0
++      enddo
++      end
++      subroutine ax_t(w,u,g,ur,us,ut,d,nx,ne)
++      integer e
++      real w(nx,nx,nx,ne),u(nx,nx,nx,ne),g(6,nx,nx,nx,ne),d(nx,nx)
++      real ur(nx,nx,nx,ne),us(nx,nx,nx,ne),ut(nx,nx,nx,ne)
++!$omp target teams distribute parallel do collapse(4)
++!$omp& private(wr,ws,wt,l)
++      do e=1,ne
++      do k=1,nx
++      do j=1,nx
++      do i=1,nx
++         wr=0.0
++         ws=0.0
++         wt=0.0
++         do l=1,nx
++            wr=wr+d(i,l)*u(l,j,k,e)
++            ws=ws+d(j,l)*u(i,l,k,e)
++            wt=wt+d(k,l)*u(i,j,l,e)
++         enddo
++         ur(i,j,k,e)=g(1,i,j,k,e)*wr+g(2,i,j,k,e)*ws+g(3,i,j,k,e)*wt
++         us(i,j,k,e)=g(2,i,j,k,e)*wr+g(4,i,j,k,e)*ws+g(5,i,j,k,e)*wt
++         ut(i,j,k,e)=g(3,i,j,k,e)*wr+g(5,i,j,k,e)*ws+g(6,i,j,k,e)*wt
++      enddo
++      enddo
++      enddo
++      enddo
++!$omp target teams distribute parallel do collapse(4)
++!$omp& private(wr,l)
++      do e=1,ne
++      do k=1,nx
++      do j=1,nx
++      do i=1,nx
++         wr=0.0
++         do l=1,nx
++            wr=wr+d(l,i)*ur(l,j,k,e)+d(l,j)*us(i,l,k,e)
++     $           +d(l,k)*ut(i,j,l,e)
++         enddo
++         w(i,j,k,e)=wr
++      enddo
++      enddo
++      enddo
++      enddo
++      end
++      subroutine cg(x,f,g,c,r,w,p,z,n,niter,flopcg)
++      include 'SIZE'
++      include 'TOTAL'
++      common /mymask/cmask(-1:lx1*ly1*lz1*lelt)
++      parameter (lt=lx1*ly1*lz1*lelt)
++      real ur(lt),us(lt),ut(lt)
++      real x(n),f(n),r(n),w(n),p(n),z(n),g(6*n),c(n),d(lx1*lx1)
++      real glsc3_t,glsc2_t
++      rtz1=1.0
++      call rzero(x,n)
++      call copy (r,f,n)
++      call maskit (r,cmask,nx1,ny1,nz1)
++      call copy (d,dxm1,lx1*lx1)
++      rnorm = sqrt(glsc3(r,c,r,n))
++      iter = 0
++      if (nid.eq.0)  write(6,6) iter,rnorm
++      m=cmask(0)
++      call rzero(p,n)
++!$omp target data map(tofrom: x,r) map(to: c,g,p,d,cmask)
++!$omp& map(alloc: w,z,ur,us,ut)
++      do iter=1,niter
++         call copy_t(z,r,n)
++         rtz2=rtz1
++         rtz1=glsc3_t(r,z,c,n)
++         beta = rtz1/rtz2
++         if (iter.eq.1) beta=0.0
++         call add2s1_t(p,z,beta,n)
++         call ax_t(w,p,g,ur,us,ut,d,nx1,nelt)
++!$omp target update from(w)
++         call dssum(w)
++!$omp target update to(w)
++         call add2s2_t(w,p,0.1,n)
++         call maskit_t(w,cmask(1),m,n)
++         pap=glsc3_t(w,p,c,n)
++         alpha=rtz1/pap
++         call add2s2_t(x,p,alpha,n)
++         call add2s2_t(r,w,-alpha,n)
++         rtr=glsc2_t(r,c,n)
++         rnorm = sqrt(rtr)
++      enddo
++!$omp end target data
++    6 format('cg:',i4,1p4e12.4)
++      if (nid.eq.0) write(6,6) iter,rnorm,alpha,beta,pap
++      if (nid.eq.0) write(6,'(a,e24.16)') 'sum x', sum(abs(x))
++      end
+--- a/src/dgemm_stub.f
++++ b/src/dgemm_stub.f
+@@ -0,0 +1,14 @@
++      subroutine dgemm(ta,tb,m,n,k,al,a,lda,b,ldb,be,c,ldc)
++      character*1 ta,tb
++      integer m,n,k,lda,ldb,ldc
++      real al,be,a(lda,*),b(ldb,*),c(ldc,*)
++      do j=1,n
++      do i=1,m
++         s=0
++         do l=1,k
++            s=s+a(i,l)*b(l,j)
++         enddo
++         c(i,j)=al*s+be*c(i,j)
++      enddo
++      enddo
++      end
+--- a/test/example1/data.rea
++++ b/test/example1/data.rea
+@@ -1,5 +1,5 @@
+ .true.    = ifbrick                  ! brick or linear geometry
+-1   50  1 = iel0,ielN(per proc),stride ! range of number of elements per proc.
++8   8   1 = iel0,ielN(per proc),stride ! range of number of elements per proc.
+ 10  10  1 = nx0,nxN,stride           ! poly. order range for nx1
+ 0    0  0 = npx,npy,npz              ! np distrb, if != np, nekbone handle
+ 0    0  0 = mx,my,mz                 ! nelt distrb, if != nelt, nekbone handle

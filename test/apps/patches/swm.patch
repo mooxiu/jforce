@@ -1,0 +1,297 @@
+--- a/common/params.F90
++++ b/common/params.F90
+@@ -2,14 +2,14 @@
+   implicit none
+ 
+   ! Define parameters that correspond to the macros in params.h
+-  integer, parameter :: M = 256
+-  integer, parameter :: N = 256
++  integer, parameter :: M = 32
++  integer, parameter :: N = 32
+   integer, parameter :: M_LEN = M + 1
+   integer, parameter :: N_LEN = N + 1
+-  integer, parameter :: ITMAX = 4000
++  integer, parameter :: ITMAX = 20
+   logical, parameter :: L_OUT = .false.
+   logical, parameter :: COPY = .false.
+-  logical, parameter :: VAL_OUT = .false.
++  logical, parameter :: VAL_OUT = .true.
+ 
+ 
+ end module params
+--- a/fortran_OpenACC/swm_fortran_driver.F90
++++ b/fortran_OpenACC/swm_fortran_driver.F90
+@@ -1,9 +1,7 @@
+ Program SWM_Fortran_Driver
+ 
+   use params
+-  use swm_fortran_kernels, only : UpdateIntermediateVariablesKernel
+-  use swm_fortran_kernels, only : UpdateNewVariablesKernel
+-  use swm_fortran_kernels, only : UpdateOldVariablesKernel
++  use swm_fortran_kernels
+ 
+   implicit none
+ 
+@@ -135,10 +133,7 @@
+     write(*,*)
+   end if
+ 
+-  !$acc enter data &
+-  !$acc   copyin(fsdx,fsdy,alpha,p,u,v,pold,uold,vold) &
+-  !$acc   create(cu,cv,h,z,pnew,unew,vnew, &
+-  !$acc          tdts8,tdtsdx,tdtsdy)
++  !$omp target enter data map(to: u1,v1,p1,u3,v3,p3) map(alloc: u2,v2,p2,cu,cv,h,z)
+   ! Start timer
+   call cpu_time(tstart)
+   time = 0.
+@@ -153,29 +148,7 @@
+     call cpu_time(c2)
+     t100 = t100 + (c2 - c1)
+ 
+-    !$acc parallel
+-    ! Periodic continuation
+-    !$acc loop
+-    do j=1,N
+-      cu(1,j) = cu(M_LEN,j)
+-      cv(M_LEN,j+1) = cv(1,j+1)
+-      z(1,j+1) = z(M_LEN,j+1)
+-      h(M_LEN,j) = h(1,j)
+-    end do
+-
+-    !$acc loop
+-    do i=1,M
+-      cu(i+1, N_LEN) = cu(i+1,1)
+-      cv(i,1) = cv(i,N_LEN)
+-      z(i+1,1) = z(i+1,N_LEN)
+-      h(i,N_LEN) = h(i,1)
+-    end do
+-
+-    cu(1,N_LEN) = cu(M_LEN,1)
+-    cv(M_LEN,1) = cv(1,N_LEN)
+-    z(1,1) = z(M_LEN,N_LEN)
+-    h(M_LEN,N_LEN) = h(1,1)
+-    !$acc end parallel
++    call Periodic1(cu,cv,z,h)
+ 
+     ! Compute new values of u, v, and p
+     tdts8 = tdt / 8.
+@@ -187,26 +160,7 @@
+     call cpu_time(c2)
+     t200 = t200 + (c2-c1)
+ 
+-    !$acc parallel
+-    ! Periodic continuation
+-    !$acc loop
+-    do j=1,N
+-      unew(1,j) = unew(M_LEN,j)
+-      vnew(M_LEN,j+1) = vnew(1,j+1)
+-      pnew(M_LEN,j) = pnew(1,j)
+-    end do
+-
+-    !$acc loop
+-    do i=1,M
+-      unew(i+1,N_LEN) = unew(i+1,1)
+-      vnew(i,1) = vnew(i,N_LEN)
+-      pnew(i,N_LEN) = pnew(i,1)
+-    end do
+-
+-    unew(1,N_LEN) = unew(M_LEN,1)
+-    vnew(M_LEN,1) = vnew(1,N_LEN)
+-    pnew(M_LEN,N_LEN) = pnew(1,1)
+-    !$acc end parallel
++    call Periodic2(unew,vnew,pnew)
+ 
+     time = time + dt
+     if (ncycle > 1) then
+@@ -214,14 +168,7 @@
+       call UpdateOldVariablesKernel(alpha,pnew,unew,vnew,p,u,v,pold,uold,vold)
+ 
+       if (COPY) then
+-        !$acc parallel loop collapse(2)
+-        do j=1,N_LEN
+-          do i=1,M_LEN
+-            u(i,j) = unew(i,j)
+-            v(i,j) = vnew(i,j)
+-            p(i,j) = pnew(i,j)
+-          end do
+-        end do
++        call Copy3(u,v,p,unew,vnew,pnew)
+       else
+         call dswap(u, unew)
+         call dswap(v, vnew)
+@@ -232,24 +179,10 @@
+       t300 = t300 + (c2 - c1)
+     else ! ncycle = 1
+       tdt = tdt + tdt
+-      !$acc parallel loop collapse(2)
+-      do j=1,N_LEN
+-        do i=1,N_LEN
+-          uold(i,j) = u(i,j)
+-          vold(i,j) = v(i,j)
+-          pold(i,j) = p(i,j)
+-        end do
+-      end do
++        call Copy3(uold,vold,pold,u,v,p)
+ 
+       if (COPY) then
+-        !$acc parallel loop collapse(2)
+-        do j=1,N_LEN
+-          do i=1,N_LEN
+-            u(i,j) = unew(i,j)
+-            v(i,j) = vnew(i,j)
+-            p(i,j) = pnew(i,j)
+-          end do
+-        end do
++        call Copy3(u,v,p,unew,vnew,pnew)
+       else
+         call dswap(u, unew)
+         call dswap(v, vnew)
+@@ -261,7 +194,7 @@
+   call cpu_time(c2)
+   ctime = c2 - tstart
+   tcyc = ctime / real(ITMAX)
+-  !$acc exit data copyout(cu,cv,h,z,pnew,unew,vnew,p,u,v,uold,vold,pold)
++  !$omp target update from(u1,u2,u3,v1,v2,v3,p1,p2,p3)
+ 
+ 
+   if ( VAL_OUT ) then
+--- a/fortran_OpenACC/swm_fortran_kernels.F90
++++ b/fortran_OpenACC/swm_fortran_kernels.F90
+@@ -1,5 +1,6 @@
+ module SWM_Fortran_Kernels
+ 
++  use params
+   implicit none
+ 
+ contains
+@@ -7,15 +8,14 @@
+   subroutine UpdateIntermediateVariablesKernel(fsdx,fsdy,p,u,v,cu,cv,h,z)
+ 
+     real,    intent(in) :: fsdx, fsdy
+-    real, dimension(:,:), pointer :: p, u, v
+-    real, dimension(:,:), intent(inout) :: cu, cv, h, z
++    real, dimension(M_LEN,N_LEN) :: p, u, v
++    real, dimension(M_LEN,N_LEN) :: cu, cv, h, z
+ 
+     integer :: i,j
+ 
+-    !$acc parallel default(present) 
+-    !$acc loop collapse(2)
+-    do j=1,size(cu,2)-1
+-      do i=1,size(cu,1)-1
++    !$omp target teams distribute parallel do collapse(2)
++    do j=1,N_LEN-1
++      do i=1,M_LEN-1
+         cu(i+1,j) = 0.5 * (p(i+1,j) + p(i,j)) * u(i+1,j)
+         cv(i,j+1) = 0.5 * (p(i,j+1) + p(i,j)) * v(i,j+1)
+         z(i+1,j+1) = (fsdx * (v(i+1,j+1) - v(i,j+1)) - fsdy * (u(i+1,j+1) - u(i+1,j))) / &
+@@ -24,21 +24,20 @@
+                                   v(i,j+1) * v(i,j+1) + v(i,j) * v(i,j))
+       end do
+     end do
+-    !$acc end parallel
+ 
+   end subroutine UpdateIntermediateVariablesKernel
+ 
+   subroutine UpdateNewVariablesKernel(tdtsdx,tdtsdy,tdts8,pold,uold,vold,cu,cv,h,z,pnew,unew,vnew)
+ 
+     real, intent(in) :: tdtsdx,tdtsdy,tdts8
+-    real, dimension(:,:), intent(in) :: cu, cv, z, h
+-    real, dimension(:,:), pointer :: pold, uold, vold, pnew, unew, vnew
++    real, dimension(M_LEN,N_LEN) :: cu, cv, z, h
++    real, dimension(M_LEN,N_LEN) :: pold, uold, vold, pnew, unew, vnew
+ 
+     integer :: i,j
+ 
+-    !$acc parallel loop collapse(2) default(present)
+-    do j=1,size(unew,2)-1
+-      do i=1,size(unew,1)-1
++    !$omp target teams distribute parallel do collapse(2)
++    do j=1,N_LEN-1
++      do i=1,M_LEN-1
+         unew(i+1,j) = uold(i+1,j) + &
+                       tdts8 * (z(i+1,j+1) + z(i+1,j)) * (cv(i+1,j+1) + cv(i,j+1) + cv(i,j) + cv(i+1,j)) - &
+                       tdtsdx * (h(i+1,j) - h(i,j))
+@@ -54,13 +53,13 @@
+   subroutine UpdateOldVariablesKernel(alpha,pnew,unew,vnew,p,u,v,pold,uold,vold)
+ 
+     real,    intent(in) :: alpha
+-    real, dimension(:,:), pointer :: pold, uold, vold, p, u, v, pnew, unew, vnew
++    real, dimension(M_LEN,N_LEN) :: pold, uold, vold, p, u, v, pnew, unew, vnew
+ 
+     integer :: i,j
+ 
+-    !$acc parallel loop collapse(2) default(present)
+-    do j=1,size(uold,2)
+-      do i=1,size(uold,1)
++    !$omp target teams distribute parallel do collapse(2)
++    do j=1,N_LEN
++      do i=1,M_LEN
+         uold(i,j) = u(i,j) + alpha*(unew(i,j) - 2. * u(i,j) + uold(i,j))
+         vold(i,j) = v(i,j) + alpha*(vnew(i,j) - 2. * v(i,j) + vold(i,j))
+         pold(i,j) = p(i,j) + alpha*(pnew(i,j) - 2. * p(i,j) + pold(i,j))
+@@ -69,4 +68,64 @@
+ 
+   end subroutine UpdateOldVariablesKernel
+ 
++  subroutine Periodic1(cu,cv,z,h)
++    real, dimension(M_LEN,N_LEN) :: cu, cv, z, h
++    integer :: i,j
++    !$omp target teams distribute parallel do
++    do j=1,N
++      cu(1,j) = cu(M_LEN,j)
++      cv(M_LEN,j+1) = cv(1,j+1)
++      z(1,j+1) = z(M_LEN,j+1)
++      h(M_LEN,j) = h(1,j)
++    end do
++    !$omp target teams distribute parallel do
++    do i=1,M
++      cu(i+1, N_LEN) = cu(i+1,1)
++      cv(i,1) = cv(i,N_LEN)
++      z(i+1,1) = z(i+1,N_LEN)
++      h(i,N_LEN) = h(i,1)
++    end do
++    !$omp target
++    cu(1,N_LEN) = cu(M_LEN,1)
++    cv(M_LEN,1) = cv(1,N_LEN)
++    z(1,1) = z(M_LEN,N_LEN)
++    h(M_LEN,N_LEN) = h(1,1)
++    !$omp end target
++  end subroutine
++
++  subroutine Periodic2(unew,vnew,pnew)
++    real, dimension(M_LEN,N_LEN) :: unew, vnew, pnew
++    integer :: i,j
++    !$omp target teams distribute parallel do
++    do j=1,N
++      unew(1,j) = unew(M_LEN,j)
++      vnew(M_LEN,j+1) = vnew(1,j+1)
++      pnew(M_LEN,j) = pnew(1,j)
++    end do
++    !$omp target teams distribute parallel do
++    do i=1,M
++      unew(i+1,N_LEN) = unew(i+1,1)
++      vnew(i,1) = vnew(i,N_LEN)
++      pnew(i,N_LEN) = pnew(i,1)
++    end do
++    !$omp target
++    unew(1,N_LEN) = unew(M_LEN,1)
++    vnew(M_LEN,1) = vnew(1,N_LEN)
++    pnew(M_LEN,N_LEN) = pnew(1,1)
++    !$omp end target
++  end subroutine
++
++  subroutine Copy3(uold,vold,pold,u,v,p)
++    real, dimension(M_LEN,N_LEN) :: uold, vold, pold, u, v, p
++    integer :: i,j
++    !$omp target teams distribute parallel do collapse(2)
++    do j=1,N_LEN
++      do i=1,M_LEN
++        uold(i,j) = u(i,j)
++        vold(i,j) = v(i,j)
++        pold(i,j) = p(i,j)
++      end do
++    end do
++  end subroutine
++
+ end module SWM_Fortran_Kernels
