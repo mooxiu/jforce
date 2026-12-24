@@ -31,7 +31,11 @@
 #define DEBUG_PRINT_OP(op)
 #endif
 
+// These flags are defined in omptarget.h of LLVM (OMP_TGT_MAPTYPE_*).
 bool isLiteralTy(int64_t argType);
+
+// The map entry is an argument of the kernel.
+bool isTargetParamTy(int64_t argType);
 
 bool isDynamicShape(mlir::Type type);
 
