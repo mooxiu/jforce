@@ -1,6 +1,7 @@
 #include "pipelines.h"
 #include "flang/Optimizer/HLFIR/Passes.h"
 #include "flang/Optimizer/Transforms/Passes.h"
+#include "mlir/Conversion/AffineToStandard/AffineToStandard.h"
 #include "mlir/Dialect/Affine/Transforms/Passes.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Pass/PassManager.h"
@@ -71,6 +72,9 @@ void createTranslateToStableHLOPipeline(PassManager& pm) {
   // Remerge is done by InlinePass.
   pm.addPass(xla_jit::createRemergePass());
   // pm.addPass(xla_jit::createWorkdistributeToStableHLOPass());
+  // Accesses outside the loops: affine.store %x, %m[3, 2] keeps its indices in
+  // an affine map, TranslatePass wants them as operands of a memref.store.
+  pm.addPass(createLowerAffinePass());
   pm.addPass(xla_jit::createTranslatePass());
   pm.addPass(createInlinerPass());
 }

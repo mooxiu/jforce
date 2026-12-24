@@ -146,6 +146,12 @@ struct TranslationState {
     memOrVal.dump();
     llvm_unreachable("Value is neither an SSA value nor a reference");
   }
+
+  llvm::SmallVector<Value> getIndexValues(OpBuilder &opBuilder,
+                                          ValueRange indices) {
+    return llvm::map_to_vector(
+        indices, [&](Value idx) { return getTensorValue(opBuilder, idx); });
+  }
 };
 
 /// For index type, replace with i64
@@ -1011,38 +1017,53 @@ static void translateOperation(
           state.valueMap[convertTo] = stableHLOConvertOp.getResult();
         }
       })
-      .Case([&](::mlir::affine::AffineLoadOp loadOp) {
-        // TODO: loadOp's mem can have indices? should create a slice?
-        assert(loadOp.getNumOperands() == 1);
-        assert(loadOp.getIndices().empty());
-        state.valueMap[loadOp.getResult()] =
-            state.getTensorValue(opBuilder, loadOp.getMemref());
+      .Case([&](arith::IndexCastOp castOp) {
+        // index is i64 in StableHLO.
+        auto input = state.getTensorValue(opBuilder, castOp.getIn());
+        auto resTy = toCorrespondingTensorTy(castOp.getType());
+        state.valueMap[castOp.getResult()] =
+            input.getType() == resTy
+                ? input
+                : stablehlo::ConvertOp::create(opBuilder, castOp.getLoc(),
+                                               resTy, input)
+                      .getResult();
+      })
+      .Case([&](memref::LoadOp loadOp) {
+        Value loaded = state.getTensorValue(opBuilder, loadOp.getMemref());
+        if (!loadOp.getIndices().empty()) {
+          llvm::SmallVector<int64_t> ones(loadOp.getIndices().size(), 1);
+          auto sliceOp = stablehlo::DynamicSliceOp::create(
+              opBuilder, loadOp.getLoc(), loaded,
+              state.getIndexValues(opBuilder, loadOp.getIndices()), ones);
+          loaded = stablehlo::ReshapeOp::create(
+              opBuilder, loadOp.getLoc(),
+              toCorrespondingTensorTy(loadOp.getType()), sliceOp);
+        }
+        state.valueMap[loadOp.getResult()] = loaded;
       })
       .Case([&](::mlir::bufferization::ToTensorOp toTensorOp) {
         state.valueMap[toTensorOp.getResult()] =
             state.getTensorValue(opBuilder, toTensorOp.getOperand());
       })
-      .Case<affine::AffineStoreOp>([&](affine::AffineStoreOp storeOp) {
-        // TODO: can have indices
-        assert(storeOp.getIndices().empty());
-        auto storeFrom = storeOp.getValueToStore();
-        auto storeTo = storeOp.getMemRef();
-        assert(state.valueMap.contains(storeFrom));
-        auto storeToRef = state.referenceMap.at(storeTo);
-        assert(storeToRef.triplets.empty());
-        state.memoryMap[storeToRef.root] =
-            state.getTensorValue(opBuilder, storeFrom);
-      })
       .Case<memref::StoreOp>([&](memref::StoreOp storeOp) {
-        // TODO: can have indices
-        assert(storeOp.getIndices().empty());
         auto storeFrom = storeOp.getValueToStore();
         auto storeTo = storeOp.getMemRef();
         assert(state.valueMap.contains(storeFrom));
         auto storeToRef = state.referenceMap.at(storeTo);
         assert(storeToRef.triplets.empty());
-        state.memoryMap[storeToRef.root] =
-            state.getTensorValue(opBuilder, storeFrom);
+        Value stored = state.getTensorValue(opBuilder, storeFrom);
+        if (!storeOp.getIndices().empty()) {
+          // Only one element changes.
+          Value root = state.memoryMap.at(storeToRef.root);
+          llvm::SmallVector<int64_t> ones(storeOp.getIndices().size(), 1);
+          auto update = stablehlo::ReshapeOp::create(
+              opBuilder, storeOp.getLoc(),
+              RankedTensorType::get(ones, storeFrom.getType()), stored);
+          stored = stablehlo::DynamicUpdateSliceOp::create(
+              opBuilder, storeOp.getLoc(), root.getType(), root, update,
+              state.getIndexValues(opBuilder, storeOp.getIndices()));
+        }
+        state.memoryMap[storeToRef.root] = stored;
       })
       .Case([&](bufferization::MaterializeInDestinationOp mop) {
         assert(state.referenceMap.contains(mop.getDest()));
