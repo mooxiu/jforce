@@ -175,6 +175,55 @@ static void normalizeNegativeStep(OpBuilder& opBuilder, fir::DoLoopOp doLoop) {
   k.replaceAllUsesExcept(iv, offset);
 }
 
+// Splits an integer into a value and a constant: %16 - 1 -> {%16, -1}.
+static std::pair<Value, int64_t> splitConstantOffset(Value value) {
+  int64_t offset = 0;
+  while (Operation *op = value.getDefiningOp()) {
+    if (auto convertOp = dyn_cast<fir::ConvertOp>(op)) {
+      if (!convertOp.getValue().getType().isIntOrIndex()) {
+        break;
+      }
+      value = convertOp.getValue();
+      continue;
+    }
+    if (!isa<arith::AddIOp, arith::SubIOp>(op)) {
+      break;
+    }
+    auto constant = getConstantIntValue(op->getOperand(1));
+    if (!constant) {
+      break;
+    }
+    offset += isa<arith::AddIOp>(op) ? *constant : -*constant;
+    value = op->getOperand(0);
+  }
+  return {value, offset};
+}
+
+// Makes a loop count from 0 if its bounds depend on an outer loop but its
+// number of iterations does not. Example: `do k = i - 1, i + 1`
+//  fir.do_loop %k = %i-1 to %i+1 step %c1 { use(%k) }
+// becomes
+//  fir.do_loop %n = %c0 to %c2 step %c1 { %k = %i-1 + %n; use(%k) }
+static void normalizeShiftedBounds(OpBuilder &opBuilder, fir::DoLoopOp doLoop) {
+  Value lb = doLoop.getLowerBound();
+  auto [lbBase, lbOffset] = splitConstantOffset(lb);
+  auto [ubBase, ubOffset] = splitConstantOffset(doLoop.getUpperBound());
+  if (getConstantIntValue(lb) || lbBase != ubBase ||
+      doLoop.getNumResults() > 0) {
+    return;
+  }
+
+  auto loc = doLoop.getLoc();
+  opBuilder.setInsertionPoint(doLoop);
+  doLoop.setLowerBound(arith::ConstantIndexOp::create(opBuilder, loc, 0));
+  doLoop.setUpperBound(
+      arith::ConstantIndexOp::create(opBuilder, loc, ubOffset - lbOffset));
+  opBuilder.setInsertionPointToStart(doLoop.getBody());
+  Value n = doLoop.getInductionVar();
+  auto k = arith::AddIOp::create(opBuilder, loc, lb, n);
+  n.replaceAllUsesExcept(k, k);
+}
+
 struct CleanFIRLoopPass
     : public xla_jit::impl::CleanFIRLoopPassBase<CleanFIRLoopPass> {
   void runOnOperation() override {
@@ -192,6 +241,7 @@ struct CleanFIRLoopPass
       }
     } 
     funcOp.walk([&](fir::DoLoopOp doLoop){normalizeNegativeStep(opBuilder, doLoop);});
+    funcOp.walk([&](fir::DoLoopOp doLoop){normalizeShiftedBounds(opBuilder, doLoop);});
     // funcOp.dump();
   };
 };
