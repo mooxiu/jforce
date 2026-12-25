@@ -649,7 +649,9 @@ static void translateOperation(
         assert(declareOp.getNumResults() == 2);
         for (int i = 0; i < declareOp.getNumResults(); i++) {
           auto result = declareOp.getResult(i);
-          state.referenceMap[result] = state.referenceMap.at(memRef);
+          assert(state.referenceMap.contains(memRef));
+          auto ref = state.referenceMap.at(memRef);
+          state.referenceMap[result] = ref;
         }
       })
       .Case([&](hlfir::AssignOp assignOp) {
@@ -780,7 +782,8 @@ static void translateOperation(
           })
       .Case([&](hlfir::NoReassocOp nop) {
         assert(state.valueMap.contains(nop.getOperand()));
-        state.valueMap[nop.getResult()] = state.valueMap.at(nop.getOperand());
+        auto val = state.valueMap.at(nop.getOperand());
+        state.valueMap[nop.getResult()] = val;
       })
       .Case([&](hlfir::AsExprOp asExprOp) {
         // Read the whole variable as a value. `move` only says who frees the
@@ -967,8 +970,8 @@ static void translateOperation(
       })
       .Case([&](fir::DeclareOp declareOp) {
         assert(state.referenceMap.contains(declareOp.getMemref()));
-        state.referenceMap[declareOp.getResult()] =
-            state.referenceMap.at(declareOp.getMemref());
+        auto ref = state.referenceMap.at(declareOp.getMemref());
+        state.referenceMap[declareOp.getResult()] = ref;
       })
       .Case([&](fir::ConvertOp convertOp) {
         auto isReferenceLike = [](Type type) -> bool {
@@ -985,7 +988,8 @@ static void translateOperation(
         if (isReferenceLike(convertFrom.getType()) &&
             isReferenceLike(convertTo.getType())) {
           assert(state.referenceMap.contains(convertFrom));
-          state.referenceMap[convertTo] = state.referenceMap.at(convertFrom);
+          auto ref = state.referenceMap.at(convertFrom);
+          state.referenceMap[convertTo] = ref;
         } else {
           assert(!isReferenceLike(convertFrom.getType()));
           assert(!isReferenceLike(convertTo.getType()));
@@ -1108,8 +1112,7 @@ static void translateRegion(
   }
 }
 
-struct TranslatePass
-    : public xla_jit::impl::TranslatePassBase<TranslatePass> {
+struct TranslatePass : public xla_jit::impl::TranslatePassBase<TranslatePass> {
   llvm::DenseMap<Value, llvm::SmallVector<int64_t>>
   extractSliceShifts(func::FuncOp funcOp) {
     llvm::DenseMap<Value, llvm::SmallVector<int64_t>> sliceShiftMap;
