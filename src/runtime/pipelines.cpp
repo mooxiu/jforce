@@ -3,6 +3,7 @@
 #include "flang/Optimizer/Transforms/Passes.h"
 #include "mlir/Dialect/Affine/Transforms/Passes.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/Math/Transforms/Passes.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/Passes.h"
 #include "../transform/Passes.h"
@@ -11,6 +12,10 @@
 void createLowerToFixedShapedIRPipeline(PassManager& pm) {
   auto &nestedPMPhase1 = pm.nest<mlir::func::FuncOp>();
   // nestedPMPhase1.addPass(xla_jit::createCleanTempsPass());
+  // x**2 -> x*x, StableHLO has no integer power of a float.
+  math::MathExpandOpsPassOptions expandOptions;
+  expandOptions.opMnemonics = {"fpowi"};
+  nestedPMPhase1.addPass(math::createMathExpandOpsPass(expandOptions));
   nestedPMPhase1.addPass(createCanonicalizerPass());
   nestedPMPhase1.addPass(xla_jit::createAnnotatePass());
   nestedPMPhase1.addPass(xla_jit::createPropagateConstantsPass());

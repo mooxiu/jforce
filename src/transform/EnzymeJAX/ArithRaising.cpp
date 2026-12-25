@@ -79,6 +79,7 @@ struct ArithRaisingPass
     RAISE_BINARY(arith::OrIOp, stablehlo::OrOp);
     RAISE_BINARY(arith::XOrIOp, stablehlo::XorOp);
     RAISE_BINARY(math::PowFOp, stablehlo::PowOp);
+    RAISE_BINARY(math::IPowIOp, stablehlo::PowOp);
     RAISE_BINARY(arith::RemFOp, stablehlo::RemOp);
     RAISE_BINARY(arith::RemUIOp, stablehlo::RemOp);
 
