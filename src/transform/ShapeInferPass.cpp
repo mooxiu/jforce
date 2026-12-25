@@ -3,12 +3,13 @@
 #include "Passes.h"
 #include "Utils.h"
 #include "flang/Optimizer/Dialect/FIROps.h"
+#include "flang/Optimizer/Dialect/FIRType.h"
 #include "flang/Optimizer/HLFIR/HLFIROps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
-#include "mlir/IR/Matchers.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Pass/PassRegistry.h"
@@ -178,15 +179,17 @@ struct ShapeInferPass
 
               // Insert the new declareOp
               opBuilder.setInsertionPoint(dop);
+              Type refType =
+                  convertToStaticShape(dop.getResult(1).getType(), staticShape);
+              Type varType = hlfir::DeclareOp::getHLFIRVariableType(
+                  refType,
+                  llvm::isa<fir::ShapeShiftType>(dop.getShape().getType()));
               auto ndop = hlfir::DeclareOp::create(
-                  opBuilder, dop.getLoc(),
-                  convertToStaticShape(dop.getResult(0).getType(), staticShape),
-                  convertToStaticShape(dop.getResult(1).getType(), staticShape),
-                  dop.getMemref(), dop.getShape(), dop.getTypeparams(),
-                  dop.getDummyScope(), dop.getStorage(),
-                  dop.getStorageOffsetAttr(), dop.getUniqNameAttr(),
-                  dop.getFortranAttrsAttr(), dop.getDataAttrAttr(),
-                  dop.getSkipReboxAttr(), nullptr);
+                  opBuilder, dop.getLoc(), varType, refType, dop.getMemref(),
+                  dop.getShape(), dop.getTypeparams(), dop.getDummyScope(),
+                  dop.getStorage(), dop.getStorageOffsetAttr(),
+                  dop.getUniqNameAttr(), dop.getFortranAttrsAttr(),
+                  dop.getDataAttrAttr(), dop.getSkipReboxAttr(), nullptr);
               dop.replaceAllUsesWith(ndop.getResults());
               dop.erase();
             }
