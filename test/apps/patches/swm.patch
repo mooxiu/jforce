@@ -1,0 +1,171 @@
+--- a/fortran_OpenACC/swm_fortran_driver.F90
++++ b/fortran_OpenACC/swm_fortran_driver.F90
+@@ -41,6 +41,7 @@
+   real :: t100, t200, t300
+   real :: tstart, ctime, tcyc, time, ptime
+   real :: c1, c2
++  integer(8) :: t0, t1, rate
+ 
+   ! Set up pointers
+   u    => u1
+@@ -135,10 +136,7 @@
+     write(*,*)
+   end if
+ 
+-  !$acc enter data &
+-  !$acc   copyin(fsdx,fsdy,alpha,p,u,v,pold,uold,vold) &
+-  !$acc   create(cu,cv,h,z,pnew,unew,vnew, &
+-  !$acc          tdts8,tdtsdx,tdtsdy)
++  !$omp target enter data map(to: u1,v1,p1,u3,v3,p3) map(alloc: u2,v2,p2,cu,cv,h,z)
+   ! Start timer
+   call cpu_time(tstart)
+   time = 0.
+@@ -147,15 +145,16 @@
+   t300 = 0.
+   ! Start of time loop
+   do ncycle=1,ITMAX
++    ! Do not time the first steps, a JIT compiler compiles the kernels there.
++    if (ncycle == 3) call system_clock(t0)
+ 
+     call cpu_time(c1)
+     call UpdateIntermediateVariablesKernel(fsdx,fsdy,p,u,v,cu,cv,h,z)
+     call cpu_time(c2)
+     t100 = t100 + (c2 - c1)
+ 
+-    !$acc parallel
+     ! Periodic continuation
+-    !$acc loop
++    !$omp target teams distribute parallel do
+     do j=1,N
+       cu(1,j) = cu(M_LEN,j)
+       cv(M_LEN,j+1) = cv(1,j+1)
+@@ -163,7 +162,7 @@
+       h(M_LEN,j) = h(1,j)
+     end do
+ 
+-    !$acc loop
++    !$omp target teams distribute parallel do
+     do i=1,M
+       cu(i+1, N_LEN) = cu(i+1,1)
+       cv(i,1) = cv(i,N_LEN)
+@@ -171,11 +170,12 @@
+       h(i,N_LEN) = h(i,1)
+     end do
+ 
++    !$omp target
+     cu(1,N_LEN) = cu(M_LEN,1)
+     cv(M_LEN,1) = cv(1,N_LEN)
+     z(1,1) = z(M_LEN,N_LEN)
+     h(M_LEN,N_LEN) = h(1,1)
+-    !$acc end parallel
++    !$omp end target
+ 
+     ! Compute new values of u, v, and p
+     tdts8 = tdt / 8.
+@@ -187,26 +187,26 @@
+     call cpu_time(c2)
+     t200 = t200 + (c2-c1)
+ 
+-    !$acc parallel
+     ! Periodic continuation
+-    !$acc loop
++    !$omp target teams distribute parallel do
+     do j=1,N
+       unew(1,j) = unew(M_LEN,j)
+       vnew(M_LEN,j+1) = vnew(1,j+1)
+       pnew(M_LEN,j) = pnew(1,j)
+     end do
+ 
+-    !$acc loop
++    !$omp target teams distribute parallel do
+     do i=1,M
+       unew(i+1,N_LEN) = unew(i+1,1)
+       vnew(i,1) = vnew(i,N_LEN)
+       pnew(i,N_LEN) = pnew(i,1)
+     end do
+ 
++    !$omp target
+     unew(1,N_LEN) = unew(M_LEN,1)
+     vnew(M_LEN,1) = vnew(1,N_LEN)
+     pnew(M_LEN,N_LEN) = pnew(1,1)
+-    !$acc end parallel
++    !$omp end target
+ 
+     time = time + dt
+     if (ncycle > 1) then
+@@ -214,7 +214,7 @@
+       call UpdateOldVariablesKernel(alpha,pnew,unew,vnew,p,u,v,pold,uold,vold)
+ 
+       if (COPY) then
+-        !$acc parallel loop collapse(2)
++        !$omp target teams distribute parallel do collapse(2)
+         do j=1,N_LEN
+           do i=1,M_LEN
+             u(i,j) = unew(i,j)
+@@ -232,7 +232,7 @@
+       t300 = t300 + (c2 - c1)
+     else ! ncycle = 1
+       tdt = tdt + tdt
+-      !$acc parallel loop collapse(2)
++      !$omp target teams distribute parallel do collapse(2)
+       do j=1,N_LEN
+         do i=1,N_LEN
+           uold(i,j) = u(i,j)
+@@ -242,7 +242,7 @@
+       end do
+ 
+       if (COPY) then
+-        !$acc parallel loop collapse(2)
++        !$omp target teams distribute parallel do collapse(2)
+         do j=1,N_LEN
+           do i=1,N_LEN
+             u(i,j) = unew(i,j)
+@@ -261,7 +261,9 @@
+   call cpu_time(c2)
+   ctime = c2 - tstart
+   tcyc = ctime / real(ITMAX)
+-  !$acc exit data copyout(cu,cv,h,z,pnew,unew,vnew,p,u,v,uold,vold,pold)
++  call system_clock(t1, rate)
++  !$omp target exit data map(from: u1,u2,u3,v1,v2,v3,p1,p2,p3,cu,cv,h,z)
++  print *, 'Seconds of steps 3 to', ITMAX, real(t1 - t0) / rate
+ 
+ 
+   if ( VAL_OUT ) then
+--- a/fortran_OpenACC/swm_fortran_kernels.F90
++++ b/fortran_OpenACC/swm_fortran_kernels.F90
+@@ -12,8 +12,7 @@
+ 
+     integer :: i,j
+ 
+-    !$acc parallel default(present) 
+-    !$acc loop collapse(2)
++    !$omp target teams distribute parallel do collapse(2)
+     do j=1,size(cu,2)-1
+       do i=1,size(cu,1)-1
+         cu(i+1,j) = 0.5 * (p(i+1,j) + p(i,j)) * u(i+1,j)
+@@ -24,7 +23,6 @@
+                                   v(i,j+1) * v(i,j+1) + v(i,j) * v(i,j))
+       end do
+     end do
+-    !$acc end parallel
+ 
+   end subroutine UpdateIntermediateVariablesKernel
+ 
+@@ -36,7 +34,7 @@
+ 
+     integer :: i,j
+ 
+-    !$acc parallel loop collapse(2) default(present)
++    !$omp target teams distribute parallel do collapse(2)
+     do j=1,size(unew,2)-1
+       do i=1,size(unew,1)-1
+         unew(i+1,j) = uold(i+1,j) + &
+@@ -58,7 +56,7 @@
+ 
+     integer :: i,j
+ 
+-    !$acc parallel loop collapse(2) default(present)
++    !$omp target teams distribute parallel do collapse(2)
+     do j=1,size(uold,2)
+       do i=1,size(uold,1)
+         uold(i,j) = u(i,j) + alpha*(unew(i,j) - 2. * u(i,j) + uold(i,j))

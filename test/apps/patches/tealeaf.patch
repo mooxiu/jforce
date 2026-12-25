@@ -1,0 +1,2434 @@
+--- a/build_field.f90
++++ b/build_field.f90
+@@ -29,8 +29,8 @@
+   INTEGER :: j,k
+   INTEGER :: t
+ 
+-!$OMP PARALLEL
+-!$OMP DO
++!--OMP PARALLEL
++!--OMP DO
+   DO t=1,tiles_per_task
+     chunk%tiles(t)%field%x_min=1
+     chunk%tiles(t)%field%y_min=1
+@@ -160,8 +160,8 @@
+   ! cycle which can skew timings in the first step
+   ! Explicit loop limits ensures correct NUMA access, which array syntax does
+   ! not
+-!$OMP PARALLEL
+-!$OMP DO
++!--OMP PARALLEL
++!--OMP DO
+   DO k=chunk%tiles(t)%field%y_min-chunk%halo_exchange_depth, &
+        chunk%tiles(t)%field%y_max+chunk%halo_exchange_depth
+     DO j=chunk%tiles(t)%field%x_min-chunk%halo_exchange_depth, &
+@@ -187,65 +187,65 @@
+       chunk%tiles(t)%field%row_sums(j,k)=0.0
+     ENDDO
+   ENDDO
+-!$OMP ENDDO
+-!$OMP DO
++!--OMP ENDDO
++!--OMP DO
+   DO k=chunk%tiles(t)%field%y_min,chunk%tiles(t)%field%y_max
+     DO j=chunk%tiles(t)%field%x_min,chunk%tiles(t)%field%x_max
+       chunk%tiles(t)%field%tri_cp(j,k)=0.0
+       chunk%tiles(t)%field%tri_bfp(j,k)=0.0
+     ENDDO
+   ENDDO
+-!$OMP ENDDO
+-!$OMP DO
++!--OMP ENDDO
++!--OMP DO
+   DO k=chunk%tiles(t)%field%y_min-2,chunk%tiles(t)%field%y_max+2
+     DO j=chunk%tiles(t)%field%x_min-2,chunk%tiles(t)%field%x_max+2
+       chunk%tiles(t)%field%volume(j,k)=0.0
+     ENDDO
+   ENDDO
+-!$OMP ENDDO
+-!$OMP DO
++!--OMP ENDDO
++!--OMP DO
+   DO k=chunk%tiles(t)%field%y_min-2,chunk%tiles(t)%field%y_max+2
+       DO j=chunk%tiles(t)%field%x_min-2,chunk%tiles(t)%field%x_max+3
+           chunk%tiles(t)%field%xarea(j,k)=0.0
+       ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP DO
++!--OMP END DO
++!--OMP DO
+   DO k=chunk%tiles(t)%field%y_min-2,chunk%tiles(t)%field%y_max+3
+       DO j=chunk%tiles(t)%field%x_min-2,chunk%tiles(t)%field%x_max+2
+           chunk%tiles(t)%field%yarea(j,k)=0.0
+       ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP DO
++!--OMP END DO
++!--OMP DO
+   DO j=chunk%tiles(t)%field%x_min-2,chunk%tiles(t)%field%x_max+2
+       chunk%tiles(t)%field%cellx(j)=0.0
+       chunk%tiles(t)%field%celldx(j)=0.0
+   ENDDO
+-!$OMP END DO
+-!$OMP DO
++!--OMP END DO
++!--OMP DO
+   DO k=chunk%tiles(t)%field%y_min-2,chunk%tiles(t)%field%y_max+2
+       chunk%tiles(t)%field%celly(k)=0.0
+       chunk%tiles(t)%field%celldy(k)=0.0
+   ENDDO
+-!$OMP END DO
+-!$OMP DO
++!--OMP END DO
++!--OMP DO
+   DO j=chunk%tiles(t)%field%x_min-2,chunk%tiles(t)%field%x_max+3
+       chunk%tiles(t)%field%vertexx(j)=0.0
+       chunk%tiles(t)%field%vertexdx(j)=0.0
+   ENDDO
+-!$OMP END DO
+-!$OMP DO
++!--OMP END DO
++!--OMP DO
+   DO k=chunk%tiles(t)%field%y_min-2,chunk%tiles(t)%field%y_max+3
+       chunk%tiles(t)%field%vertexy(k)=0.0
+       chunk%tiles(t)%field%vertexdy(k)=0.0
+   ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!--OMP END DO
++!--OMP END PARALLEL
+ 
+   ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!--OMP END DO
++!--OMP END PARALLEL
+ 
+ END SUBROUTINE build_field
+ 
+--- a/diffuse.f90
++++ b/diffuse.f90
+@@ -28,7 +28,7 @@
+ 
+   IMPLICIT NONE
+ 
+-  INTEGER         :: loc(1)
++  INTEGER         :: loc(1),t
+   REAL(KIND=8)    :: timer,timerstart,wall_clock,step_clock
+ 
+   REAL(KIND=8)    :: grind_time,cells,rstep
+@@ -36,6 +36,30 @@
+   REAL(KIND=8)    :: first_step,second_step
+   REAL(KIND=8)    :: kernel_total,totals(parallel%max_task)
+ 
++  ! Keep the fields on the device
++  DO t=1,tiles_per_task
++    CALL map_field(chunk%tiles(t)%field%density, SIZE(chunk%tiles(t)%field%density))
++    CALL map_field(chunk%tiles(t)%field%energy0, SIZE(chunk%tiles(t)%field%energy0))
++    CALL map_field(chunk%tiles(t)%field%energy1, SIZE(chunk%tiles(t)%field%energy1))
++    CALL map_field(chunk%tiles(t)%field%u, SIZE(chunk%tiles(t)%field%u))
++    CALL map_field(chunk%tiles(t)%field%u0, SIZE(chunk%tiles(t)%field%u0))
++    CALL map_field(chunk%tiles(t)%field%vector_p, SIZE(chunk%tiles(t)%field%vector_p))
++    CALL map_field(chunk%tiles(t)%field%vector_r, SIZE(chunk%tiles(t)%field%vector_r))
++    CALL map_field(chunk%tiles(t)%field%vector_r_store, SIZE(chunk%tiles(t)%field%vector_r_store))
++    CALL map_field(chunk%tiles(t)%field%vector_Mi, SIZE(chunk%tiles(t)%field%vector_Mi))
++    CALL map_field(chunk%tiles(t)%field%vector_w, SIZE(chunk%tiles(t)%field%vector_w))
++    CALL map_field(chunk%tiles(t)%field%vector_z, SIZE(chunk%tiles(t)%field%vector_z))
++    CALL map_field(chunk%tiles(t)%field%vector_utemp, SIZE(chunk%tiles(t)%field%vector_utemp))
++    CALL map_field(chunk%tiles(t)%field%vector_rtemp, SIZE(chunk%tiles(t)%field%vector_rtemp))
++    CALL map_field(chunk%tiles(t)%field%vector_Di, SIZE(chunk%tiles(t)%field%vector_Di))
++    CALL map_field(chunk%tiles(t)%field%vector_Kx, SIZE(chunk%tiles(t)%field%vector_Kx))
++    CALL map_field(chunk%tiles(t)%field%vector_Ky, SIZE(chunk%tiles(t)%field%vector_Ky))
++    CALL map_field(chunk%tiles(t)%field%vector_sd, SIZE(chunk%tiles(t)%field%vector_sd))
++    CALL map_field(chunk%tiles(t)%field%tri_cp, SIZE(chunk%tiles(t)%field%tri_cp))
++    CALL map_field(chunk%tiles(t)%field%tri_bfp, SIZE(chunk%tiles(t)%field%tri_bfp))
++    CALL map_field(chunk%tiles(t)%field%volume, SIZE(chunk%tiles(t)%field%volume))
++  ENDDO
++
+   timerstart = timer()
+ 
+   second_step=0.0 ! In order to prevent unused error
+@@ -165,3 +189,10 @@
+   CALL tea_finalize
+ 
+ END SUBROUTINE diffuse
++
++SUBROUTINE map_field(a, n)
++  IMPLICIT NONE
++  INTEGER      :: n
++  REAL(KIND=8) :: a(n)
++!$OMP TARGET ENTER DATA MAP(TO: a)
++END SUBROUTINE map_field
+--- a/field_summary.f90
++++ b/field_summary.f90
+@@ -56,8 +56,8 @@
+   IF(profiler_on) kernel_time=timer()
+ 
+   IF(use_fortran_kernels)THEN
+-!$OMP PARALLEL PRIVATE(tile_vol,tile_mass,tile_ie,tile_temp)
+-!$OMP DO REDUCTION(+ : vol,mass,ie,temp)
++!--OMP PARALLEL PRIVATE(tile_vol,tile_mass,tile_ie,tile_temp)
++!--OMP DO REDUCTION(+ : vol,mass,ie,temp)
+     DO t=1,tiles_per_task
+       tile_vol=0.0
+       tile_mass=0.0
+@@ -80,8 +80,8 @@
+       ie = ie + tile_ie
+       temp = temp + tile_temp
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+   ! For mpi I need a reduction here
+--- a/generate_chunk.f90
++++ b/generate_chunk.f90
+@@ -45,8 +45,8 @@
+   ENDDO
+ 
+   IF(use_fortran_kernels) THEN
+-!$OMP PARALLEL
+-!$OMP DO
++!--OMP PARALLEL
++!--OMP DO
+     DO t=1,tiles_per_task
+       CALL generate_chunk_kernel(chunk%tiles(t)%field%x_min,             &
+                                  chunk%tiles(t)%field%x_max,             &
+@@ -73,8 +73,8 @@
+                                  g_circ,                                &
+                                  g_point)
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE generate_chunk
+--- a/initialise.f90
++++ b/initialise.f90
+@@ -45,7 +45,7 @@
+     g_out=6
+   ENDIF
+ 
+-!$OMP PARALLEL
++!--OMP PARALLEL
+   IF(parallel%boss)THEN
+ !$  IF(OMP_GET_THREAD_NUM().EQ.0) THEN
+       WRITE(g_out,*)
+@@ -58,7 +58,7 @@
+       WRITE(*,*)'Output file tea.out opened. All output will go there.'
+ !$  ENDIF
+   ENDIF
+-!$OMP END PARALLEL
++!--OMP END PARALLEL
+ 
+   CALL tea_barrier
+ 
+--- a/initialise_chunk.f90
++++ b/initialise_chunk.f90
+@@ -35,8 +35,8 @@
+   dy=(grid%ymax - grid%ymin)/REAL(grid%y_cells)
+ 
+   IF(use_fortran_kernels) THEN
+-!$OMP PARALLEL PRIVATE(xmin, ymin)
+-!$OMP DO
++!--OMP PARALLEL PRIVATE(xmin, ymin)
++!--OMP DO
+     DO t=1,tiles_per_task
+       xmin=grid%xmin + dx*REAL(chunk%tiles(t)%left-1)
+ 
+@@ -59,8 +59,8 @@
+                                    chunk%tiles(t)%field%xarea,    &
+                                    chunk%tiles(t)%field%yarea     )
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE initialise_chunk
+--- a/kernels/field_summary_kernel.f90
++++ b/kernels/field_summary_kernel.f90
+@@ -46,8 +46,9 @@
+   ie=0.0
+   temp=0.0
+ 
+-!$OMP PARALLEL PRIVATE(cell_vol, cell_mass)
+-!$OMP DO REDUCTION(+ : vol,mass,ie,temp)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   REDUCTION(+ : vol,mass,ie,temp) &
++!$OMP   PRIVATE(cell_vol,cell_mass)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+       cell_vol=volume(j,k)
+@@ -58,8 +59,7 @@
+       temp=temp+cell_mass*u(j,k)
+     ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE field_summary_kernel
+ 
+--- a/kernels/generate_chunk_kernel.f90
++++ b/kernels/generate_chunk_kernel.f90
+@@ -77,29 +77,29 @@
+ 
+   ! State 1 is always the background state
+ 
+-!$OMP PARALLEL PRIVATE(x_cent,y_cent, state,radius,jt,kt)
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-halo_exchange_depth,y_max+halo_exchange_depth
+     DO j=x_min-halo_exchange_depth,x_max+halo_exchange_depth
+       energy0(j,k)=state_energy(1)
+     ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-halo_exchange_depth,y_max+halo_exchange_depth
+     DO j=x_min-halo_exchange_depth,x_max+halo_exchange_depth
+       density(j,k)=state_density(1)
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+   DO state=2,number_of_states
+ 
+     x_cent=state_xmin(state)
+     y_cent=state_ymin(state)
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(radius)
+     DO k=y_min-halo_exchange_depth,y_max+halo_exchange_depth
+       DO j=x_min-halo_exchange_depth,x_max+halo_exchange_depth
+         IF(state_geometry(state).EQ.g_rect ) THEN
+@@ -125,19 +125,18 @@
+         ENDIF
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+   ENDDO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-halo_exchange_depth, y_max+halo_exchange_depth
+     DO j=x_min-halo_exchange_depth, x_max+halo_exchange_depth
+       u0(j,k) = energy0(j,k)*density(j,k)
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP END PARALLEL
+ 
+ END SUBROUTINE generate_chunk_kernel
+ 
+--- a/kernels/initialise_chunk_kernel.f90
++++ b/kernels/initialise_chunk_kernel.f90
+@@ -55,79 +55,77 @@
+ 
+   INTEGER      :: j,k
+ 
+-!$OMP PARALLEL PRIVATE(j)
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO j=x_min-2,x_max+3
+      vertexx(j)=xmin+dx*float(j-x_min)
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO j=x_min-2,x_max+3
+     vertexdx(j)=dx
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO k=y_min-2,y_max+3
+      vertexy(k)=ymin+dy*float(k-y_min)
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO k=y_min-2,y_max+3
+     vertexdy(k)=dy
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO j=x_min-2,x_max+2
+      cellx(j)=0.5*(vertexx(j)+vertexx(j+1))
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO j=x_min-2,x_max+2
+      celldx(j)=dx
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO k=y_min-2,y_max+2
+      celly(k)=0.5*(vertexy(k)+vertexy(k+1))
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO k=y_min-2,y_max+2
+      celldy(k)=dy
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-2,y_max+2
+     DO j=x_min-2,x_max+2
+         volume(j,k)=dx*dy
+      ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-2,y_max+2
+     DO j=x_min-2,x_max+2
+         xarea(j,k)=celldy(k)
+      ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-2,y_max+2
+     DO j=x_min-2,x_max+2
+         yarea(j,k)=celldx(j)
+      ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE initialise_chunk_kernel
+ 
+--- a/kernels/pack_kernel.f90
++++ b/kernels/pack_kernel.f90
+@@ -180,7 +180,6 @@
+     END SELECT
+   ENDIF
+ 
+-!$OMP PARALLEL
+   IF (fields(FIELD_DENSITY).EQ.1) THEN
+       CALL pack_func(x_min,                    &
+                      x_max,                    &
+@@ -315,7 +314,6 @@
+                      tile_offset + offsets(FIELD_di),   &
+                      edge_minus, edge_plus)
+   ENDIF
+-!$OMP END PARALLEL
+ 
+ END SUBROUTINE
+ 
+@@ -334,14 +332,14 @@
+ 
+   ! Pack
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-edge_minus,y_max+y_inc+edge_plus
+     DO j=1,depth
+       index=buffer_offset + j + (k + depth - 1)*depth
+       left_snd_buffer(index)=field(x_min+x_inc-1+j,k)
+     ENDDO
+   ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_pack_message_left
+ 
+@@ -360,14 +358,14 @@
+ 
+   ! Unpack
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-edge_minus,y_max+y_inc+edge_plus
+     DO j=1,depth
+       index= buffer_offset + j+(k+depth-1)*depth
+       field(x_min-j,k)=left_rcv_buffer(index)
+     ENDDO
+   ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_unpack_message_left
+ 
+@@ -386,14 +384,14 @@
+ 
+   ! Pack
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-edge_minus,y_max+y_inc+edge_plus
+     DO j=1,depth
+       index= buffer_offset + j+(k+depth-1)*depth
+       right_snd_buffer(index)=field(x_max+1-j,k)
+     ENDDO
+   ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_pack_message_right
+ 
+@@ -412,14 +410,14 @@
+ 
+   ! Unpack
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-edge_minus,y_max+y_inc+edge_plus
+     DO j=1,depth
+       index= buffer_offset + j+(k+depth-1)*depth
+       field(x_max+x_inc+j,k)=right_rcv_buffer(index)
+     ENDDO
+   ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_unpack_message_right
+ 
+@@ -438,14 +436,14 @@
+ 
+   ! Pack
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=1,depth
+     DO j=x_min-edge_minus,x_max+x_inc+edge_plus
+       index= buffer_offset + j + edge_minus + (k - 1)*(x_max + x_inc + (edge_plus+edge_minus))
+       top_snd_buffer(index)=field(j,y_max+1-k)
+     ENDDO
+   ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_pack_message_top
+ 
+@@ -464,14 +462,14 @@
+ 
+   ! Unpack
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=1,depth
+     DO j=x_min-edge_minus,x_max+x_inc+edge_plus
+       index= buffer_offset + j + edge_minus + (k - 1)*(x_max + x_inc + (edge_plus+edge_minus))
+       field(j,y_max+y_inc+k)=top_rcv_buffer(index)
+     ENDDO
+   ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_unpack_message_top
+ 
+@@ -490,14 +488,14 @@
+ 
+   ! Pack
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=1,depth
+     DO j=x_min-edge_minus,x_max+x_inc+edge_plus
+       index= buffer_offset + j + edge_minus + (k - 1)*(x_max + x_inc + (edge_plus+edge_minus))
+       bottom_snd_buffer(index)=field(j,y_min+y_inc-1+k)
+     ENDDO
+   ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_pack_message_bottom
+ 
+@@ -516,14 +514,14 @@
+ 
+   ! Unpack
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=1,depth
+     DO j=x_min-edge_minus,x_max+x_inc+edge_plus
+       index= buffer_offset + j + edge_minus + (k - 1)*(x_max + x_inc + (edge_plus+edge_minus))
+       field(j,y_min-k)=bottom_rcv_buffer(index)
+     ENDDO
+   ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_unpack_message_bottom
+ 
+--- a/kernels/set_field_kernel.f90
++++ b/kernels/set_field_kernel.f90
+@@ -36,17 +36,15 @@
+ 
+   INTEGER :: j,k
+ 
+-!$OMP PARALLEL
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max
+      DO j=x_min,x_max
+         energy1(j,k)=energy0(j,k)
+      ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP END PARALLEL
+ 
+ END SUBROUTINE set_field_kernel
+ 
+--- a/kernels/tea_leaf_cg_kernel.f90
++++ b/kernels/tea_leaf_cg_kernel.f90
+@@ -64,15 +64,14 @@
+ 
+   rro = 0.0_8
+   
+-!$OMP PARALLEL REDUCTION(+:rro)
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+       p(j, k) = 0.0_8
+       z(j, k) = 0.0_8
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+   IF (preconditioner_type .NE. TL_PREC_NONE ) THEN
+ 
+@@ -84,30 +83,30 @@
+                              r, z, Mi)
+     ENDIF
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             p(j, k) = z(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ELSE
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             p(j, k) = r(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   REDUCTION(+:rro)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+       rro = rro + r(j, k)*p(j, k)
+     ENDDO
+   ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_leaf_cg_init_kernel
+ 
+@@ -138,8 +137,8 @@
+ 
+   pw = 0.0_8
+ 
+-!$OMP PARALLEL REDUCTION(+:pw)
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(j) &
++!$OMP   REDUCTION(+:pw)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             w(j, k) = Di(j,k)*p(j, k)                             &
+@@ -150,8 +149,7 @@
+             pw = pw + w(j, k)*p(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_leaf_cg_calc_w_kernel
+ 
+@@ -178,8 +176,8 @@
+ 
+   pw = 0.0_8
+ 
+-!$OMP PARALLEL REDUCTION(+:pw)
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO PRIVATE(j) &
++!$OMP   REDUCTION(+:pw)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             w(j, k) = Di(j,k)*p(j, k)                             &
+@@ -190,8 +188,7 @@
+             pw = pw + w(j, k)*p(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_leaf_cg_calc_w_kernel_norxy
+ 
+@@ -231,19 +228,19 @@
+ 
+   rrn = 0.0_8
+ 
+-!$OMP PARALLEL REDUCTION(+:rrn)
+   IF (preconditioner_type .NE. TL_PREC_NONE) THEN
+ 
+     IF (preconditioner_type .EQ. TL_PREC_JAC_DIAG) THEN
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min,y_max
+         DO j=x_min,x_max
+           u(j, k) =  u(j, k) + alpha   *p(j, k)
+         ENDDO
+       ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   REDUCTION(+:rrn)
+       DO k=y_min,y_max
+         DO j=x_min,x_max
+           r(j, k) =  r(j, k) - alpha   *w(j, k)
+@@ -251,55 +248,56 @@
+           rrn     = rrn      +  r(j, k)*z(j, k)
+         ENDDO
+       ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+     ELSE IF (preconditioner_type .EQ. TL_PREC_JAC_BLOCK) THEN
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min,y_max
+         DO j=x_min,x_max
+           u(j, k) = u(j, k) + alpha*p(j, k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min,y_max
+         DO j=x_min,x_max
+           r(j, k) = r(j, k) - alpha*w(j, k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+       CALL tea_block_solve(x_min, x_max, y_min, y_max, halo_exchange_depth,             &
+                              r, z, cp, bfp, Kx, Ky, Di, rx, ry)
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   REDUCTION(+:rrn)
+       DO k=y_min,y_max
+         DO j=x_min,x_max
+           rrn = rrn + r(j, k)*z(j, k)
+         ENDDO
+       ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+     ENDIF
+   ELSE
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+       DO j=x_min,x_max
+         u(j, k) = u(j, k) + alpha*p(j, k)
+       ENDDO
+     ENDDO
+-!$OMP END DO
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   REDUCTION(+:rrn)
+     DO k=y_min,y_max
+       DO j=x_min,x_max
+         r(j, k) = r(j, k) - alpha*w(j, k)
+         rrn     = rrn + r(j, k)*r(j, k)
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+-!$OMP END PARALLEL
+ 
+ END SUBROUTINE tea_leaf_cg_calc_ur_kernel
+ 
+@@ -324,25 +322,23 @@
+   INTEGER(KIND=4) :: j,k
+   REAL(kind=8) :: beta
+ 
+-!$OMP PARALLEL
+   IF (preconditioner_type .NE. TL_PREC_NONE .or. tl_ppcg_active) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             p(j, k) = z(j, k) + beta*p(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ELSE
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             p(j, k) = r(j, k) + beta*p(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+-!$OMP END PARALLEL
+ 
+ END SUBROUTINE tea_leaf_cg_calc_p_kernel
+ 
+--- a/kernels/tea_leaf_cheby_kernel.f90
++++ b/kernels/tea_leaf_cheby_kernel.f90
+@@ -59,8 +59,7 @@
+   INTEGER :: j,k
+   REAL(KIND=8) ::  rx, ry, theta
+ 
+-!$OMP PARALLEL
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             w(j, k) = Di(j,k)*u(j, k)                             &
+@@ -69,7 +68,7 @@
+             r(j, k) = u0(j, k) - w(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+   IF (preconditioner_type .NE. TL_PREC_NONE) THEN
+ 
+@@ -81,30 +80,29 @@
+                              r, z, Mi)
+     ENDIF
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+       DO j=x_min,x_max
+         p(j, k) = z(j, k)/theta
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ELSE
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             p(j, k) = r(j, k)/theta
+         ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max
+       DO j=x_min,x_max
+           u(j, k) = u(j, k) + p(j, k)
+       ENDDO
+   ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE
+ 
+@@ -148,8 +146,7 @@
+     INTEGER :: step, max_cheby_iters
+     REAL(KIND=8), DIMENSION(max_cheby_iters) :: ch_alphas, ch_betas
+ 
+-!$OMP PARALLEL
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             w(j, k) = (1.0_8                                      &
+@@ -160,7 +157,7 @@
+             r(j, k) = u0(j, k) - w(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+   IF (preconditioner_type .NE. TL_PREC_NONE) THEN
+ 
+@@ -172,30 +169,29 @@
+                              r, z, Mi)
+     ENDIF
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+       DO j=x_min,x_max
+         p(j, k) = ch_alphas(step)*p(j, k) + ch_betas(step)*z(j, k)
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ELSE
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+       DO j=x_min,x_max
+         p(j, k) = ch_alphas(step)*p(j, k) + ch_betas(step)*r(j, k)
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+         u(j, k) = u(j, k) + p(j, k)
+     ENDDO
+   ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_leaf_kernel_cheby_iterate
+ 
+--- a/kernels/tea_leaf_common_kernel.f90
++++ b/kernels/tea_leaf_common_kernel.f90
+@@ -62,86 +62,85 @@
+ 
+   REAL(KIND=8) ::  rx, ry
+ 
+-!$OMP PARALLEL
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min, y_max
+     DO j=x_min, x_max
+       u(j,k) = energy(j,k)*density(j,k)
+       u0(j,k) = energy(j,k)*density(j,k)
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+   IF (coef .EQ. RECIP_CONDUCTIVITY) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     ! use w as temp val
+     DO k=y_min-halo_exchange_depth,y_max+halo_exchange_depth
+       DO j=x_min-halo_exchange_depth,x_max+halo_exchange_depth
+          w(j  ,k  )=1.0_8/density(j  ,k  )
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ELSE IF (coef .EQ. CONDUCTIVITY) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min-halo_exchange_depth,y_max+halo_exchange_depth
+       DO j=x_min-halo_exchange_depth,x_max+halo_exchange_depth
+          w(j  ,k  )=density(j  ,k  )
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-halo_exchange_depth + 1,y_max+halo_exchange_depth
+     DO j=x_min-halo_exchange_depth + 1,x_max+halo_exchange_depth
+       Kx(j,k)=(w(j-1,k  ) + w(j,k))/(2.0_8*w(j-1,k  )*w(j,k))
+       Ky(j,k)=(w(j  ,k-1) + w(j,k))/(2.0_8*w(j  ,k-1)*w(j,k))
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ ! Whether to apply reflective boundary conditions to all external faces
+   IF (reflective_boundary .EQV. .FALSE.) THEN
+     IF (zero_boundary(CHUNK_LEFT).EQV..TRUE.) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-halo_exchange_depth,y_max+halo_exchange_depth
+         DO j=x_min-halo_exchange_depth,x_min
+           Kx(j,k)=0.0_8
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF (zero_boundary(CHUNK_RIGHT).EQV..TRUE.) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-halo_exchange_depth,y_max+halo_exchange_depth
+         DO j=x_max + 1,x_max+halo_exchange_depth
+           Kx(j,k)=0.0_8
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF (zero_boundary(CHUNK_BOTTOM).EQV..TRUE.) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-halo_exchange_depth,y_min
+         DO j=x_min-halo_exchange_depth,x_max+halo_exchange_depth
+           Ky(j,k)=0.0_8
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF (zero_boundary(CHUNK_TOP).EQV..TRUE.) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_max + 1,y_max+halo_exchange_depth
+         DO j=x_min-halo_exchange_depth,x_max+halo_exchange_depth
+           Ky(j,k)=0.0_8
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+ !Setup storage for the diagonal entries
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-halo_exchange_depth+1,y_max+halo_exchange_depth-1
+     DO j=x_min-halo_exchange_depth+1,x_max+halo_exchange_depth-1
+       Di(j,k)=(1.0_8                                              &
+@@ -149,7 +148,7 @@
+                 + rx*(Kx(j+1, k) + Kx(j, k)))
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   
+   IF (preconditioner_type .EQ. TL_PREC_JAC_BLOCK) THEN
+     CALL tea_block_init(x_min, x_max, y_min, y_max, halo_exchange_depth,             &
+@@ -159,7 +158,7 @@
+                            Mi, Kx, Ky, Di, rx, ry)
+   ENDIF
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             w(j, k) = Di(j,k)*u(j, k)                             &
+@@ -171,8 +170,7 @@
+                               ! Only works one timestep is run
+         ENDDO
+     ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_leaf_common_init_kernel
+ 
+@@ -193,15 +191,13 @@
+ 
+   INTEGER(KIND=4) :: j,k
+ 
+-!$OMP PARALLEL
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min, y_max
+     DO j=x_min, x_max
+       energy(j,k) = u(j,k) / density(j,k)
+     ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_leaf_kernel_finalise
+ 
+@@ -228,8 +224,8 @@
+ 
+   INTEGER(KIND=4) :: j,k
+ 
+-!$OMP PARALLEL PRIVATE(smvp)
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(smvp)
+     DO k=y_min, y_max
+       DO j=x_min, x_max
+         smvp = Di(j,k)*u(j, k)                                &
+@@ -238,8 +234,7 @@
+         r(j, k) = u0(j, k) - smvp
+       ENDDO
+     ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_leaf_calc_residual_kernel
+ 
+@@ -261,15 +256,14 @@
+ 
+   norm = 0.0_8
+ 
+-!$OMP PARALLEL
+-!$OMP DO REDUCTION(+:norm)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   REDUCTION(+:norm)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             norm = norm + arr(j, k)*arr(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_leaf_calc_2norm_kernel
+ 
+@@ -291,7 +285,7 @@
+ 
+   REAL(KIND=8), PARAMETER :: omega=1.0_8
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min-halo_exchange_depth+1,y_max+halo_exchange_depth-1
+       DO j=x_min-halo_exchange_depth+1,x_max+halo_exchange_depth-1
+         IF (Di(j, k) /= 0.0_8) THEN
+@@ -302,7 +296,7 @@
+         ENDIF
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE
+ 
+@@ -323,13 +317,13 @@
+   REAL(KIND=8), DIMENSION(x_min-halo_exchange_depth:x_max+halo_exchange_depth,y_min-halo_exchange_depth:y_max+halo_exchange_depth) &
+                           :: r, z, Mi
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min-depth,y_max+depth
+       DO j=x_min-depth,x_max+depth
+         z(j, k) = Mi(j, k)*r(j, k)
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ 
+ END SUBROUTINE
+@@ -352,14 +346,13 @@
+   REAL(KIND=8), DIMENSION(x_min:x_max,y_min:y_max) :: cp, bfp
+   REAL(KIND=8) :: rx, ry
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+     DO ko=y_min,y_max,jac_block_size
+ 
+       bottom = ko
+       top = MIN(ko + jac_block_size - 1, y_max)
+ 
+ #if defined(WITH_OMP4)
+-!$OMP SIMD
+ #endif
+       DO j=x_min, x_max
+         k = bottom
+@@ -371,7 +364,7 @@
+         ENDDO
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE
+ 
+@@ -401,7 +394,7 @@
+ 
+   k_extra = y_max - MOD(y_max, kstep)
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+     DO ko=y_min, k_extra, kstep
+       upper_k = ko+kstep - jac_block_size
+ 
+@@ -410,7 +403,6 @@
+         top = ki+jac_block_size - 1
+ 
+ #if defined(WITH_OMP4)
+-!$OMP SIMD PRIVATE(dp_l, z_l)
+ #endif
+         DO j=x_min,x_max
+           k = bottom
+@@ -433,15 +425,14 @@
+         ENDDO
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+     DO ki=k_extra+1, y_max, jac_block_size
+       bottom = MIN(ki, y_max)
+       top = MIN(ki+jac_block_size-1, y_max)
+ 
+ #if defined(WITH_OMP4)
+-!$OMP SIMD PRIVATE(dp_l, z_l)
+ #endif
+       DO j=x_min,x_max
+         k = bottom
+@@ -463,7 +454,7 @@
+         ENDDO
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE
+ 
+--- a/kernels/tea_leaf_jacobi_kernel.f90
++++ b/kernels/tea_leaf_jacobi_kernel.f90
+@@ -50,16 +50,16 @@
+ 
+   error = 0.0_8
+ 
+-!$OMP PARALLEL
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min, y_max
+       DO j=x_min, x_max
+         un(j,k) = u1(j,k)
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO REDUCTION(+:error)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   REDUCTION(+:error)
+     DO k=y_min, y_max
+       DO j=x_min, x_max
+         u1(j,k) = (u0(j,k) + rx*(Kx(j+1,k  )*un(j+1,k  ) + Kx(j  ,k  )*un(j-1,k  ))  &
+@@ -71,8 +71,7 @@
+         error = error +  ABS(u1(j,k)-un(j,k))
+       ENDDO
+     ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_leaf_jacobi_solve_kernel
+ 
+--- a/kernels/tea_leaf_ppcg_kernel.f90
++++ b/kernels/tea_leaf_ppcg_kernel.f90
+@@ -61,9 +61,8 @@
+ 
+   theta_r = 1.0_8/theta
+ 
+-!$OMP PARALLEL
+   IF (preconditioner_type .NE. TL_PREC_NONE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+       DO j=x_min,x_max
+         sd(j, k) =  z(j, k)*theta_r
+@@ -71,9 +70,9 @@
+         utemp (j, k) = sd(j, k)
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ELSE
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+       DO j=x_min,x_max
+         sd(j, k) =  r(j, k)*theta_r
+@@ -81,9 +80,8 @@
+         utemp (j, k) = sd(j, k)
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+-!$OMP END PARALLEL
+ 
+ END SUBROUTINE tea_leaf_kernel_ppcg_init_sd
+ 
+@@ -131,27 +129,26 @@
+   ! step = 1, is a CG step
+   ! step = 2 or 3, is a partial step of the PPCG algorithm
+   
+-!$OMP PARALLEL 
+   IF (step == 1 .or. step ==3) rro = 0.0_8
+ 
+   IF (step == 1) then
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+       p(j, k) = 0.0_8
+       z(j, k) = 0.0_8
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ELSEIF (step == 3) then
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+       p(j, k) = 0.0_8
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+ 
+   IF (preconditioner_type .NE. TL_PREC_NONE .or. (tl_ppcg_active .and. step == 3)) THEN
+@@ -168,35 +165,35 @@
+    ENDIF
+ 
+     IF (step == 1 .or. step == 3) then
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             p(j, k) = z(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ELSE
+     IF (step == 1) then
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             p(j, k) = r(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+   IF (step == 1 .or. step ==3) then
+-!$OMP DO REDUCTION(+:rro)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   REDUCTION(+:rro)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+       rro = rro + r(j, k)*p(j, k)
+     ENDDO
+   ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+-!$OMP END PARALLEL
+ 
+ END SUBROUTINE tea_leaf_ppcg_init_kernel
+ 
+@@ -240,9 +237,9 @@
+ 
+   INTEGER(KIND=4) :: x_min_bound, x_max_bound, y_min_bound, y_max_bound, inner_step
+ 
+-!$OMP PARALLEL PRIVATE(smvp)
+       IF (preconditioner_type .EQ. TL_PREC_JAC_DIAG) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(smvp)
+         DO k=y_min_bound,y_max_bound
+           DO j=x_min_bound,x_max_bound
+             smvp = Di(j,k)*sd(j, k)                                 &
+@@ -252,17 +249,18 @@
+             rtemp(j, k) = rtemp(j, k) - smvp
+           ENDDO
+         ENDDO
+-!$OMP END DO
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+         DO k=y_min_bound,y_max_bound
+           DO j=x_min_bound,x_max_bound
+             sd(j, k) = alpha(inner_step)*sd(j, k) + beta(inner_step)*Mi(j, k)*rtemp(j, k)
+             utemp(j, k) = utemp(j, k) + sd(j, k)
+           ENDDO
+         ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+       ELSE IF (preconditioner_type .EQ. TL_PREC_JAC_BLOCK) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(smvp)
+         DO k=y_min_bound,y_max_bound
+           DO j=x_min_bound,x_max_bound
+             smvp = Di(j,k)*sd(j, k)                                 &
+@@ -272,20 +270,21 @@
+             rtemp(j, k) = rtemp(j, k) - smvp
+           ENDDO
+         ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+         CALL tea_block_solve(x_min, x_max, y_min, y_max, halo_exchange_depth,             &
+                                rtemp, z, cp, bfp, Kx, Ky, Di, rx, ry)
+   
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+         DO k=y_min_bound,y_max_bound
+           DO j=x_min_bound,x_max_bound
+             sd(j, k) = alpha(inner_step)*sd(j, k) + beta(inner_step)*z(j, k)
+             utemp(j, k) = utemp(j, k) + sd(j, k)
+           ENDDO
+         ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+       ELSE
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(smvp)
+         DO k=y_min_bound,y_max_bound
+           DO j=x_min_bound,x_max_bound
+             smvp = Di(j,k)*sd(j, k)                                 &
+@@ -295,17 +294,16 @@
+             rtemp(j, k) = rtemp(j, k) - smvp
+           ENDDO
+         ENDDO
+-!$OMP END DO
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+         DO k=y_min_bound,y_max_bound
+           DO j=x_min_bound,x_max_bound
+               sd(j, k) = alpha(inner_step)*sd(j, k) + beta(inner_step)*rtemp(j, k)
+               utemp(j, k) = utemp(j, k) + sd(j, k)
+           ENDDO
+         ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+       ENDIF
+-!$OMP END PARALLEL
+ 
+ END SUBROUTINE tea_leaf_kernel_ppcg_inner
+ 
+@@ -347,9 +345,9 @@
+ 
+   INTEGER(KIND=4) :: x_min_bound, x_max_bound, y_min_bound, y_max_bound, inner_step
+ 
+-!$OMP PARALLEL PRIVATE(smvp)
+       IF (preconditioner_type .EQ. TL_PREC_JAC_DIAG) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(smvp)
+         DO k=y_min_bound,y_max_bound
+           DO j=x_min_bound,x_max_bound
+             smvp = Di(j,k)*sd(j, k)                                 &
+@@ -359,17 +357,18 @@
+             rtemp(j, k) = rtemp(j, k) - smvp
+           ENDDO
+         ENDDO
+-!$OMP END DO
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+         DO k=y_min_bound,y_max_bound
+           DO j=x_min_bound,x_max_bound
+             sd(j, k) = alpha(inner_step)*sd(j, k) + beta(inner_step)*Mi(j, k)*rtemp(j, k)
+             utemp(j, k) = utemp(j, k) + sd(j, k)
+           ENDDO
+         ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+       ELSE
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(smvp)
+     DO k=y_min_bound,y_max_bound
+         DO j=x_min_bound,x_max_bound
+             smvp = Di(j,k)*sd(j, k)                                 &
+@@ -380,31 +379,30 @@
+ 
+         ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+       IF (preconditioner_type .EQ. TL_PREC_JAC_BLOCK) THEN
+         CALL tea_block_solve(x_min, x_max, y_min, y_max, halo_exchange_depth,             &
+                                rtemp, z, cp, bfp, Kx, Ky, Di, rx, ry)
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+         DO k=y_min_bound,y_max_bound
+             DO j=x_min_bound,x_max_bound
+                 sd(j, k) = alpha(inner_step)*sd(j, k) + beta(inner_step)*z(j, k)
+                 utemp(j, k) = utemp(j, k) + sd(j, k)
+             ENDDO
+         ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+       ELSE
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+         DO k=y_min_bound,y_max_bound
+           DO j=x_min_bound,x_max_bound
+             sd(j, k) = alpha(inner_step)*sd(j, k) + beta(inner_step)*rtemp(j, k)
+             utemp(j, k) = utemp(j, k) + sd(j, k)
+           ENDDO
+         ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+       ENDIF
+     ENDIF
+-!$OMP END PARALLEL
+ 
+ END SUBROUTINE tea_leaf_kernel_ppcg_inner_norxy
+ 
+@@ -428,25 +426,25 @@
+ 
+   norm = 0.0_8
+ 
+-!$OMP PARALLEL
+   IF (preconditioner_type .NE. TL_PREC_NONE .or. tl_ppcg_active) THEN
+-!$OMP DO REDUCTION(+:norm)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   REDUCTION(+:norm)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             norm = norm + z(j, k)*r(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ELSE
+-!$OMP DO REDUCTION(+:norm)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   REDUCTION(+:norm)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             norm = norm + r(j, k)*r(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+-!$OMP END PARALLEL
+ 
+ END SUBROUTINE tea_leaf_ppcg_calc_zrnorm_kernel
+ 
+@@ -464,15 +462,13 @@
+                           :: z, utemp
+   integer :: j, k
+ 
+-!$OMP PARALLEL
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             z(j, k) = utemp(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_leaf_ppcg_update_z_kernel
+ 
+@@ -490,15 +486,13 @@
+                           :: z, p
+   integer :: j, k
+ 
+-!$OMP PARALLEL
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+         DO j=x_min,x_max
+             p(j, k) = z(j, k)
+         ENDDO
+     ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_leaf_ppcg_pupdate_kernel
+ 
+@@ -517,15 +511,13 @@
+   REAL(KIND=8), DIMENSION(x_min-halo_exchange_depth:x_max+halo_exchange_depth,&
+                           y_min-halo_exchange_depth:y_max+halo_exchange_depth) :: r, r_store
+ 
+-!$OMP PARALLEL
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+       r_store(j, k) = r(j, k)
+     ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_leaf_ppcg_store_r_kernel
+ 
+@@ -548,15 +540,14 @@
+ 
+   rrn = 0.0_8
+ 
+-!$OMP PARALLEL
+-!$OMP DO REDUCTION (+:rrn)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   REDUCTION (+:rrn)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+       rrn = rrn + (r(j, k) - r_store(j, k))*z(j, k)
+     ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE tea_leaf_ppcg_calc_rrn_kernel
+ 
+--- a/kernels/update_halo_kernel.f90
++++ b/kernels/update_halo_kernel.f90
+@@ -71,7 +71,6 @@
+ 
+   INTEGER :: fields(NUM_FIELDS),depth
+ 
+-!$OMP PARALLEL
+ 
+   ! Update values in external halo cells based on depth and fields requested
+   IF (fields(FIELD_DENSITY).EQ.1) THEN
+@@ -129,7 +128,6 @@
+       chunk_neighbours, tile_neighbours, di, depth)
+   ENDIF
+ 
+-!$OMP END PARALLEL
+ 
+ END SUBROUTINE update_halo_kernel
+ 
+@@ -150,22 +148,22 @@
+   INTEGER :: j,k
+ 
+   IF (chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE .AND. tile_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO COLLAPSE(2)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min-depth,y_max+depth
+       DO j=1,depth
+         mesh(1-j,k)=mesh(0+j,k)
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+   IF (chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE .AND. tile_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO COLLAPSE(2)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min-depth,y_max+depth
+       DO j=1,depth
+         mesh(x_max+j,k)=mesh(x_max+1-j,k)
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+ 
+   ! Don't need barrier if depth is only 1
+@@ -174,22 +172,22 @@
+ !$  ENDIF
+ 
+   IF (chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE .AND. tile_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO COLLAPSE(2)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=1,depth
+       DO j=x_min-depth,x_max+depth
+         mesh(j,1-k)=mesh(j,0+k)
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+   IF (chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE .AND. tile_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO COLLAPSE(2)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=1,depth
+       DO j=x_min-depth,x_max+depth
+         mesh(j,y_max+k)=mesh(j,y_max+1-k)
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+ 
+ END SUBROUTINE update_halo_cell
+--- a/kernels/update_internal_halo_kernel.f90
++++ b/kernels/update_internal_halo_kernel.f90
+@@ -67,7 +67,6 @@
+                                                                u_right,sd_right,p_right,r_right,z_right, &
+                                                                kx_right,ky_right,di_right
+ 
+-!$OMP PARALLEL
+     IF (fields(FIELD_DENSITY).EQ.1) THEN
+       CALL update_internal_halo_cell_left_right(x_min, x_max, y_min, y_max, density, &
+         x_min_right, x_max_right, y_min_right, y_max_right, density_right, &
+@@ -133,7 +132,6 @@
+         x_min_right, x_max_right, y_min_right, y_max_right, di_right, &
+         halo_exchange_depth, depth)
+     ENDIF
+-!$OMP END PARALLEL
+ 
+   END SUBROUTINE
+ 
+@@ -157,20 +155,20 @@
+ 
+     INTEGER :: j,k
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min_left-depth,y_max_left+depth
+       DO j=1,depth
+         mesh_right(1-j,k)=mesh_left(x_max_left+1-j,k)
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min_left-depth,y_max_left+depth
+       DO j=1,depth
+         mesh_left(x_max_left+j,k)=mesh_right(0+j,k)
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+   END SUBROUTINE update_internal_halo_cell_left_right
+ 
+@@ -216,7 +214,6 @@
+                             y_max_top+halo_exchange_depth) :: density_top,energy0_top,energy1_top,&
+                                                               u_top, sd_top, p_top, r_top, z_top, kx_top, ky_top, di_top
+ 
+-!$OMP PARALLEL
+     IF (fields(FIELD_DENSITY).EQ.1) THEN
+       CALL update_internal_halo_cell_bottom_top(x_min, x_max, y_min, y_max, density, &
+         x_min_top, x_max_top, y_min_top, y_max_top, density_top, &
+@@ -282,7 +279,6 @@
+         x_min_top, x_max_top, y_min_top, y_max_top, di_top, &
+         halo_exchange_depth, depth)
+     ENDIF
+-!$OMP END PARALLEL
+ 
+   END SUBROUTINE update_internal_halo_bottom_top_kernel
+ 
+@@ -304,20 +300,20 @@
+                             y_max_top+halo_exchange_depth) :: mesh_top
+     INTEGER :: j,k
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=1,depth
+       DO j=x_min_bottom-depth,x_max_bottom+depth
+         mesh_top(j,1-k)=mesh_bottom(j,y_max_bottom+1-k)
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=1,depth
+       DO j=x_min_bottom-depth,x_max_bottom+depth
+         mesh_bottom(j,y_max_bottom+k)=mesh_top(j,0+k)
+       ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+   END SUBROUTINE update_internal_halo_cell_bottom_top
+ 
+--- a/pack.f90
++++ b/pack.f90
+@@ -43,8 +43,8 @@
+   INTEGER      :: face,t,tile_offset
+   LOGICAL      :: packing
+ 
+-!$OMP PARALLEL PRIVATE(tile_offset)
+-!$OMP DO
++!--OMP PARALLEL PRIVATE(tile_offset)
++!--OMP DO
+   DO t=1,tiles_per_task
+     SELECT CASE (face)
+     CASE (CHUNK_LEFT, CHUNK_RIGHT)
+@@ -87,8 +87,8 @@
+                   offsets, &
+                   tile_offset)
+   ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+ 
+ END SUBROUTINE
+ 
+--- a/read_input.f90
++++ b/read_input.f90
+@@ -77,11 +77,11 @@
+   tiles_per_task = 1
+   sub_tiles_per_tile = 1
+ 
+-!$OMP PARALLEL
+-!$OMP MASTER
++!--OMP PARALLEL
++!--OMP MASTER
+ !$ tiles_per_task = omp_get_num_threads()
+-!$OMP END MASTER
+-!$OMP ENDPARALLEL
++!--OMP END MASTER
++!--OMP ENDPARALLEL
+ 
+   tl_ch_cg_presteps = 25
+   tl_ch_cg_epslim = 1.0
+--- a/set_field.f90
++++ b/set_field.f90
+@@ -37,8 +37,8 @@
+   IF(profiler_on) kernel_time=timer()
+ 
+   IF(use_fortran_kernels)THEN
+-!$OMP PARALLEL
+-!$OMP DO
++!--OMP PARALLEL
++!--OMP DO
+     DO t=1,tiles_per_task
+       CALL set_field_kernel(chunk%tiles(t)%field%x_min,     &
+                             chunk%tiles(t)%field%x_max,     &
+@@ -48,8 +48,8 @@
+                             chunk%tiles(t)%field%energy0,   &
+                             chunk%tiles(t)%field%energy1)
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+   IF(profiler_on) profiler%set_field=profiler%set_field+(timer()-kernel_time)
+--- a/tea_leaf.f90
++++ b/tea_leaf.f90
+@@ -42,7 +42,7 @@
+ 
+   CALL tea_init_comms()
+ 
+-!$OMP PARALLEL
++!--OMP PARALLEL
+   IF(parallel%boss)THEN
+ !$  IF(OMP_GET_THREAD_NUM().EQ.0) THEN
+       WRITE(*,*)
+@@ -61,7 +61,7 @@
+       WRITE(0,*)
+ !$  ENDIF
+   ENDIF
+-!$OMP END PARALLEL
++!--OMP END PARALLEL
+ 
+   CALL initialise
+ 
+--- a/tea_leaf_cg.f90
++++ b/tea_leaf_cg.f90
+@@ -18,8 +18,8 @@
+   rro = 0.0_8
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL PRIVATE(tile_rro) REDUCTION(+:rro)
+-!$OMP DO
++!--OMP PARALLEL PRIVATE(tile_rro) REDUCTION(+:rro)
++!--OMP DO
+     DO t=1,tiles_per_task
+       tile_rro = 0.0_8
+ 
+@@ -43,8 +43,8 @@
+ 
+       rro = rro + tile_rro
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_cg_init
+@@ -59,8 +59,8 @@
+   pw = 0.0_08
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL PRIVATE(tile_pw) REDUCTION(+:pw)
+-!$OMP DO
++!--OMP PARALLEL PRIVATE(tile_pw) REDUCTION(+:pw)
++!--OMP DO
+     DO t=1,tiles_per_task
+       tile_pw = 0.0_8
+ 
+@@ -80,8 +80,8 @@
+ 
+       pw = pw + tile_pw
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+ 
+@@ -97,8 +97,8 @@
+   rrn = 0.0_8
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL PRIVATE(tile_rrn) REDUCTION(+:rrn)
+-!$OMP DO
++!--OMP PARALLEL PRIVATE(tile_rrn) REDUCTION(+:rrn)
++!--OMP DO
+     DO t=1,tiles_per_task
+       tile_rrn = 0.0_8
+ 
+@@ -124,8 +124,8 @@
+ 
+       rrn = rrn + tile_rrn
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_cg_calc_ur
+@@ -138,8 +138,8 @@
+   REAL(KIND=8) :: beta
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL
+-!$OMP DO
++!--OMP PARALLEL
++!--OMP DO
+     DO t=1,tiles_per_task
+       CALL tea_leaf_cg_calc_p_kernel(chunk%tiles(t)%field%x_min,&
+           chunk%tiles(t)%field%x_max,                                         &
+@@ -151,8 +151,8 @@
+           chunk%tiles(t)%field%vector_z,                                      &
+           beta, tl_preconditioner_type)
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_cg_calc_p
+--- a/tea_leaf_cheby.f90
++++ b/tea_leaf_cheby.f90
+@@ -18,8 +18,8 @@
+   REAL(KIND=8) :: theta
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL
+-!$OMP DO
++!--OMP PARALLEL
++!--OMP DO
+     DO t=1,tiles_per_task
+       CALL tea_leaf_kernel_cheby_init(chunk%tiles(t)%field%x_min,&
+             chunk%tiles(t)%field%x_max,                          &
+@@ -42,8 +42,8 @@
+             chunk%tiles(t)%field%ry,    &
+             theta, tl_preconditioner_type)
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_cheby_init
+@@ -56,8 +56,8 @@
+   REAL(KIND=8), DIMENSION(:) :: ch_alphas, ch_betas
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL
+-!$OMP DO
++!--OMP PARALLEL
++!--OMP DO
+     DO t=1,tiles_per_task
+       CALL tea_leaf_kernel_cheby_iterate(chunk%tiles(t)%field%x_min,&
+                   chunk%tiles(t)%field%x_max,                       &
+@@ -81,8 +81,8 @@
+                   chunk%tiles(t)%field%ry,  &
+                   cheby_calc_steps, tl_preconditioner_type)
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_cheby_iterate
+--- a/tea_leaf_common.f90
++++ b/tea_leaf_common.f90
+@@ -18,8 +18,8 @@
+   LOGICAL :: zero_boundary(4)
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL PRIVATE(zero_boundary)
+-!$OMP DO
++!--OMP PARALLEL PRIVATE(zero_boundary)
++!--OMP DO
+     DO t=1,tiles_per_task
+       chunk%tiles(t)%field%rx = dt/(chunk%tiles(t)%field%celldx(chunk%tiles(t)%field%x_min)**2)
+       chunk%tiles(t)%field%ry = dt/(chunk%tiles(t)%field%celldy(chunk%tiles(t)%field%y_min)**2)
+@@ -54,8 +54,8 @@
+           chunk%tiles(t)%field%ry,  &
+           tl_preconditioner_type, coefficient)
+     ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!--OMP END DO
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_init_common
+@@ -67,8 +67,8 @@
+   INTEGER :: t
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL
+-!$OMP DO
++!--OMP PARALLEL
++!--OMP DO
+     DO t=1,tiles_per_task
+       CALL tea_leaf_calc_residual_kernel(                           &
+           chunk%tiles(t)%field%x_min,                        &
+@@ -85,8 +85,8 @@
+           chunk%tiles(t)%field%rx,                           &
+           chunk%tiles(t)%field%ry)
+     ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!--OMP END DO
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE
+@@ -101,8 +101,8 @@
+   norm = 0.0_8
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL PRIVATE(tile_norm)
+-!$OMP DO REDUCTION(+:norm)
++!--OMP PARALLEL PRIVATE(tile_norm)
++!--OMP DO REDUCTION(+:norm)
+     DO t=1,tiles_per_task
+       tile_norm = 0.0_8
+ 
+@@ -131,8 +131,8 @@
+ 
+       norm = norm + tile_norm
+     ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!--OMP END DO
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE
+@@ -144,8 +144,8 @@
+   INTEGER :: t
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL
+-!$OMP DO
++!--OMP PARALLEL
++!--OMP DO
+     DO t=1,tiles_per_task
+       CALL tea_leaf_kernel_finalise(chunk%tiles(t)%field%x_min, &
+           chunk%tiles(t)%field%x_max,                           &
+@@ -156,8 +156,8 @@
+           chunk%tiles(t)%field%density,                         &
+           chunk%tiles(t)%field%u)
+     ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!--OMP END DO
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_finalise
+--- a/tea_leaf_jacobi.f90
++++ b/tea_leaf_jacobi.f90
+@@ -18,8 +18,8 @@
+   error = 0.0_8
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL PRIVATE(tile_error)
+-!$OMP DO REDUCTION(+:error)
++!--OMP PARALLEL PRIVATE(tile_error)
++!--OMP DO REDUCTION(+:error)
+     DO t=1,tiles_per_task
+       tile_error = 0.0_8
+ 
+@@ -39,8 +39,8 @@
+ 
+       error = error + tile_error
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_jacobi_solve
+--- a/tea_leaf_ppcg.f90
++++ b/tea_leaf_ppcg.f90
+@@ -38,8 +38,8 @@
+   REAL(KIND=8) :: theta
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL
+-!$OMP DO
++!--OMP PARALLEL
++!--OMP DO
+     DO t=1,tiles_per_task
+       CALL tea_leaf_kernel_ppcg_init_sd(chunk%tiles(t)%field%x_min,&
+           chunk%tiles(t)%field%x_max,                              &
+@@ -61,8 +61,8 @@
+           chunk%tiles(t)%field%ry,                          &
+           theta, tl_preconditioner_type)
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_ppcg_init_sd
+@@ -83,8 +83,8 @@
+   rro = 0.0_8
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL PRIVATE(tile_rro) REDUCTION(+:rro)
+-!$OMP DO
++!--OMP PARALLEL PRIVATE(tile_rro) REDUCTION(+:rro)
++!--OMP DO
+     DO t=1,tiles_per_task
+       tile_rro = 0.0_8
+ 
+@@ -109,8 +109,8 @@
+ 
+       rro = rro + tile_rro
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_ppcg_init
+@@ -125,8 +125,8 @@
+   rrn = 0.0_8
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL PRIVATE(tile_rrn)
+-!$OMP DO REDUCTION(+:rrn)
++!--OMP PARALLEL PRIVATE(tile_rrn)
++!--OMP DO REDUCTION(+:rrn)
+     DO t=1,tiles_per_task
+       tile_rrn = 0.0_8
+ 
+@@ -141,8 +141,8 @@
+ 
+       rrn = rrn + tile_rrn
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_ppcg_calc_zrnorm
+@@ -154,8 +154,8 @@
+   INTEGER :: t
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL
+-!$OMP DO
++!--OMP PARALLEL
++!--OMP DO
+     DO t=1,tiles_per_task
+       CALL tea_leaf_ppcg_update_z_kernel(chunk%tiles(t)%field%x_min, &
+             chunk%tiles(t)%field%x_max,                           &
+@@ -165,8 +165,8 @@
+             chunk%tiles(t)%field%vector_z,                        &
+             chunk%tiles(t)%field%vector_utemp)
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_ppcg_update_z
+@@ -178,8 +178,8 @@
+   INTEGER      :: t
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL
+-!$OMP DO
++!--OMP PARALLEL
++!--OMP DO
+     DO t=1,tiles_per_task
+       CALL tea_leaf_ppcg_pupdate_kernel(chunk%tiles(t)%field%x_min, &
+             chunk%tiles(t)%field%x_max,                           &
+@@ -189,8 +189,8 @@
+             chunk%tiles(t)%field%vector_z,                        &
+             chunk%tiles(t)%field%vector_p)
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_ppcg_pupdate
+@@ -245,8 +245,8 @@
+ 
+     IF (reflective_boundary) then
+ 
+-!$OMP PARALLEL PRIVATE(x_min_bound, x_max_bound, y_min_bound, y_max_bound)
+-!$OMP DO
++!--OMP PARALLEL PRIVATE(x_min_bound, x_max_bound, y_min_bound, y_max_bound)
++!--OMP DO
+     DO t=1,tiles_per_task
+ 
+     DO bounds_extra = chunk%halo_exchange_depth-1, 0, -1
+@@ -346,13 +346,13 @@
+       IF (ppcg_cur_step + chunk%halo_exchange_depth-1 - bounds_extra .eq. ppcg_inner_steps) EXIT
+       ENDDO
+       ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+ 
+     else ! .not. reflective_boundary
+ 
+-!$OMP PARALLEL PRIVATE(x_min_bound, x_max_bound, y_min_bound, y_max_bound)
+-!$OMP DO
++!--OMP PARALLEL PRIVATE(x_min_bound, x_max_bound, y_min_bound, y_max_bound)
++!--OMP DO
+     DO t=1,tiles_per_task
+ 
+     DO bounds_extra = chunk%halo_exchange_depth-1, 0, -1
+@@ -418,8 +418,8 @@
+       IF (ppcg_cur_step + chunk%halo_exchange_depth-1 - bounds_extra .eq. ppcg_inner_steps) EXIT
+     ENDDO
+     ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+     ENDIF !reflective_boundary
+   ENDDO
+ 
+@@ -436,8 +436,8 @@
+   INTEGER :: t
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL
+-!$OMP DO
++!--OMP PARALLEL
++!--OMP DO
+     DO t=1,tiles_per_task
+       CALL tea_leaf_ppcg_store_r_kernel(chunk%tiles(t)%field%x_min,    &
+                                         chunk%tiles(t)%field%x_max,    &
+@@ -447,8 +447,8 @@
+                                         chunk%tiles(t)%field%vector_r, &
+                                         chunk%tiles(t)%field%vector_r_store )
+     ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!--OMP END DO
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_ppcg_store_r
+@@ -462,8 +462,8 @@
+   rrn = 0.0_8
+ 
+   IF (use_fortran_kernels) THEN
+-!$OMP PARALLEL PRIVATE(tile_rrn)
+-!$OMP DO REDUCTION(+:rrn)
++!--OMP PARALLEL PRIVATE(tile_rrn)
++!--OMP DO REDUCTION(+:rrn)
+     DO t=1,tiles_per_task
+       tile_rrn = 0.0_8
+ 
+@@ -479,8 +479,8 @@
+ 
+       rrn = rrn + tile_rrn
+     ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!--OMP END DO
++!--OMP END PARALLEL
+   ENDIF
+ 
+ END SUBROUTINE tea_leaf_ppcg_calc_rrn
+--- a/timestep.f90
++++ b/timestep.f90
+@@ -41,19 +41,19 @@
+ 
+   IF(profiler_on) kernel_time=timer()
+ 
+-!$OMP PARALLEL PRIVATE(dtlp)
+-!$OMP DO
++!--OMP PARALLEL PRIVATE(dtlp)
++!--OMP DO
+   DO t=1,tiles_per_task
+     CALL calc_dt(dtlp)
+ 
+-!$OMP CRITICAL
++!--OMP CRITICAL
+     IF(dtlp.LE.dt) THEN
+       dt=dtlp
+     ENDIF
+-!$OMP END CRITICAL
++!--OMP END CRITICAL
+   END DO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+ 
+   CALL tea_min(dt)
+ 
+--- a/update_halo.f90
++++ b/update_halo.f90
+@@ -57,8 +57,8 @@
+ 
+   IF (reflective_boundary .EQV. .TRUE. .AND. ANY(chunk%chunk_neighbours .EQ. EXTERNAL_FACE)) THEN
+     IF (use_fortran_kernels)THEN
+-!$OMP PARALLEL
+-!$OMP DO
++!--OMP PARALLEL
++!--OMP DO
+       DO t=1,tiles_per_task
+         CALL update_halo_kernel(chunk%tiles(t)%field%x_min,          &
+                                 chunk%tiles(t)%field%x_max,          &
+@@ -81,8 +81,8 @@
+                                 fields,                         &
+                                 depth                           )
+       ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+     ENDIF
+   ENDIF
+ 
+@@ -101,8 +101,8 @@
+ 
+   IF (tiles_per_task .GT. 1) THEN
+     IF (use_fortran_kernels)THEN
+-!$OMP PARALLEL PRIVATE(right_idx, up_idx)
+-!$OMP DO
++!--OMP PARALLEL PRIVATE(right_idx, up_idx)
++!--OMP DO
+       DO t=1,tiles_per_task
+         right_idx = chunk%tiles(t)%tile_neighbours(CHUNK_RIGHT)
+ 
+@@ -143,13 +143,13 @@
+                                   depth                           )
+         ENDIF
+       ENDDO
+-!$OMP END DO NOWAIT
++!--OMP END DO NOWAIT
+ 
+ !$  IF (depth .GT. 1) THEN
+-!$OMP BARRIER
++!--OMP BARRIER
+ !$  ENDIF
+ 
+-!$OMP DO
++!--OMP DO
+       DO t=1,tiles_per_task
+         up_idx = chunk%tiles(t)%tile_neighbours(CHUNK_TOP)
+ 
+@@ -190,8 +190,8 @@
+                                   depth                           )
+         ENDIF
+       ENDDO
+-!$OMP END DO NOWAIT
+-!$OMP END PARALLEL
++!--OMP END DO NOWAIT
++!--OMP END PARALLEL
+     ENDIF
+   ENDIF
+ 

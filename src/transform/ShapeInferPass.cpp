@@ -176,12 +176,20 @@ struct ShapeInferPass
               }
               shapeMap.insert(std::pair(dop.getMemref(), staticShape));
 
+              Type varTy =
+                  convertToStaticShape(dop.getResult(0).getType(), staticShape);
+              Type refTy =
+                  convertToStaticShape(dop.getResult(1).getType(), staticShape);
+              if (llvm::isa<fir::ShapeShiftType>(dop.getShape().getType())) {
+                // The first result carries the lower bounds, so the verifier
+                // wants a box, also for a static shape.
+                varTy = fir::BoxType::get(fir::unwrapRefType(refTy));
+              }
+
               // Insert the new declareOp
               opBuilder.setInsertionPoint(dop);
               auto ndop = hlfir::DeclareOp::create(
-                  opBuilder, dop.getLoc(),
-                  convertToStaticShape(dop.getResult(0).getType(), staticShape),
-                  convertToStaticShape(dop.getResult(1).getType(), staticShape),
+                  opBuilder, dop.getLoc(), varTy, refTy,
                   dop.getMemref(), dop.getShape(), dop.getTypeparams(),
                   dop.getDummyScope(), dop.getStorage(),
                   dop.getStorageOffsetAttr(), dop.getUniqNameAttr(),

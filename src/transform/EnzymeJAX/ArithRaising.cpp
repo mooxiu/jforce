@@ -335,8 +335,10 @@ struct ArithRaisingPass
         return;
 
       OpBuilder builder(maxOp);
-      Value isLhsNaN =
-          math::IsNaNOp::create(builder, maxOp.getLoc(), maxOp.getLhs());
+      // isnan(%a) -> %a != %a
+      Value isLhsNaN = stablehlo::CompareOp::create(
+          builder, maxOp.getLoc(), maxOp.getLhs(), maxOp.getLhs(),
+          stablehlo::ComparisonDirection::NE);
       Value max = stablehlo::MaxOp::create(builder, maxOp.getLoc(),
                                            maxOp.getLhs(), maxOp.getRhs());
       Value res = stablehlo::SelectOp::create(builder, maxOp.getLoc(), isLhsNaN,
@@ -350,8 +352,10 @@ struct ArithRaisingPass
         return;
 
       OpBuilder builder(minOp);
-      Value isLhsNaN =
-          math::IsNaNOp::create(builder, minOp.getLoc(), minOp.getLhs());
+      // isnan(%a) -> %a != %a
+      Value isLhsNaN = stablehlo::CompareOp::create(
+          builder, minOp.getLoc(), minOp.getLhs(), minOp.getLhs(),
+          stablehlo::ComparisonDirection::NE);
       Value min = stablehlo::MinOp::create(builder, minOp.getLoc(),
                                            minOp.getLhs(), minOp.getRhs());
       Value res = stablehlo::SelectOp::create(builder, minOp.getLoc(), isLhsNaN,

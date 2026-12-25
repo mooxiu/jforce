@@ -1,5 +1,6 @@
 // RUN: split-file %s %t
 // RUN: %jforce-opt %t/gemm.mlir --jforce-shape-infer | FileCheck %s --check-prefix=GEMM
+// RUN: %jforce-opt %t/lower-bound.mlir --jforce-shape-infer | FileCheck %s --check-prefix=LOWER-BOUND
 
 //--- gemm.mlir
 // GEMM-LABEL: func.func @kernel
@@ -41,4 +42,18 @@ module {
     }
     omp.terminator
   }
+}
+
+//--- lower-bound.mlir
+// real(8) :: a(-1:n+2): the first result of the declare carries the lower bound
+// and has to stay a box.
+// LOWER-BOUND-LABEL: func.func @kernel
+// LOWER-BOUND: hlfir.declare
+// LOWER-BOUND-SAME: (!fir.ref<!fir.array<12xf64>>, !fir.shapeshift<1>) -> (!fir.box<!fir.array<12xf64>>, !fir.ref<!fir.array<12xf64>>)
+func.func @kernel(%arg0: !fir.ref<!fir.array<?xf64>>) {
+  %cm1 = arith.constant -1 : index
+  %c12 = arith.constant 12 : index
+  %0 = fir.shape_shift %cm1, %c12 : (index, index) -> !fir.shapeshift<1>
+  %1:2 = hlfir.declare %arg0(%0) {uniq_name = "_QFEa"} : (!fir.ref<!fir.array<?xf64>>, !fir.shapeshift<1>) -> (!fir.box<!fir.array<?xf64>>, !fir.ref<!fir.array<?xf64>>)
+  return
 }

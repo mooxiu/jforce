@@ -3,6 +3,7 @@
 #include "../support/utilities.h"
 #include "flang/Optimizer/Dialect/FIRDialect.h"
 #include "flang/Optimizer/HLFIR/HLFIRDialect.h"
+#include "flang/ISO_Fortran_binding.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -390,7 +391,8 @@ mlir::func::FuncOp JitManager::lowerToStableHLO(mlir::ModuleOp moduleOp) {
 mlir::OwningOpRef<mlir::ModuleOp>
 JitManager::preprocessModuleOp(mlir::ModuleOp source, int64_t NumArgs,
                                void **TgtArgs, void **ArgPtrs,
-                               int64_t *ArgSizes, int64_t *ArgTypes) {
+                               int64_t *ArgSizes, int64_t *ArgTypes,
+                               llvm::ArrayRef<ArrayBounds> arrayBounds) {
   struct jitArg {
     void *hostPtr;
     void *tgtPtr;
@@ -434,8 +436,15 @@ JitManager::preprocessModuleOp(mlir::ModuleOp source, int64_t NumArgs,
   mlir::OwningOpRef<mlir::ModuleOp> moduleOpRef = source.clone();
   auto kernel = moduleOpRef->lookupSymbol<func::FuncOp>("kernel");
   assert(kernel && "FuncOp with name kernel should exist!");
+  assert(kernel.getNumArguments() == NumArgs);
   auto jitArgs = packJitArg();
   insertJitInfo(builder, kernel, jitArgs);
+  for (int i = 0; i < NumArgs; i++) {
+    if (!arrayBounds[i].empty()) {
+      kernel.setArgAttr(i, JIT_ARRAY_BOUNDS_ATTR_NAME,
+                        builder.getDenseI64ArrayAttr(arrayBounds[i]));
+    }
+  }
   return moduleOpRef;
 }
 
@@ -561,6 +570,74 @@ void JitManager::recordLaunch(const L2JitMetas *l2Cache, int64_t NumArgs,
   }
 }
 
+// Parse the JitCode, and find the arguments that are array descriptors.
+L1JitMetas JitManager::parseKernel(void *JitCode) {
+  char *JitCodeC = reinterpret_cast<char *>(JitCode);
+  mlir::ParserConfig parserConfig(&this->context);
+  mlir::OwningOpRef<mlir::ModuleOp> module =
+      mlir::parseSourceString<mlir::ModuleOp>(JitCodeC, parserConfig);
+  if (!module) {
+    llvm::errs() << "Module not extracted!\n";
+    std::exit(EXIT_FAILURE);
+  }
+
+  // flang also adds an argument for the data of every descriptor, but
+  // libomptarget does not pass it and the kernel does not use it:
+  //   %arg1: !fir.ref<!fir.box<!fir.heap<!fir.array<?xf64>>>>,
+  //   %arg2: !fir.llvm_ptr<!fir.ref<!fir.array<?xf64>>>
+  auto kernelFunc = module->lookupSymbol<func::FuncOp>("kernel");
+  assert(kernelFunc && "FuncOp with name kernel should exist!");
+  llvm::BitVector notPassed(kernelFunc.getNumArguments());
+  for (BlockArgument arg : kernelFunc.getArguments()) {
+    if (llvm::isa<fir::LLVMPointerType>(arg.getType()) && arg.use_empty()) {
+      notPassed.set(arg.getArgNumber());
+    }
+  }
+  if (failed(kernelFunc.eraseArguments(notPassed))) {
+    std::exit(EXIT_FAILURE);
+  }
+
+  llvm::BitVector descriptorArgs(kernelFunc.getNumArguments());
+  for (BlockArgument arg : kernelFunc.getArguments()) {
+    if (fir::isBoxAddressOrValue(arg.getType())) {
+      descriptorArgs.set(arg.getArgNumber());
+    }
+  }
+  return L1JitMetas{.module = std::move(module),
+                    .kernelFingerprint = std::hash<std::string>{}(JitCodeC),
+                    .shapeArgInfoMap = llvm::DenseMap<uint32_t, bool>(),
+                    .descriptorArgs = std::move(descriptorArgs)};
+}
+
+// Replace every descriptor with the array it describes, so that everything
+// after this sees the same as for an explicit-shape array: the address of its
+// data on the device and on the host, and its size.
+static llvm::SmallVector<ArrayBounds>
+resolveDescriptors(const llvm::BitVector &descriptorArgs, void **TgtArgs,
+                   void **ArgPtrs, int64_t *ArgSizes) {
+  llvm::SmallVector<ArrayBounds> arrayBounds(descriptorArgs.size());
+  for (unsigned i : descriptorArgs.set_bits()) {
+    // libomptarget has set the address in the copy for the device.
+    const auto *descriptor = static_cast<const CFI_cdesc_t *>(TgtArgs[i]);
+    const auto *hostDescriptor = static_cast<const CFI_cdesc_t *>(ArgPtrs[i]);
+    int64_t bytes = descriptor->elem_len;
+    for (int dim = 0; dim < descriptor->rank; dim++) {
+      const CFI_dim_t &bound = descriptor->dim[dim];
+      if (bound.extent > 1 && bound.sm != bytes) {
+        llvm::errs() << "Argument " << i << " is an array section that is not "
+                     << "contiguous, this is not supported.\n";
+        std::exit(EXIT_FAILURE);
+      }
+      arrayBounds[i].append({bound.lower_bound, bound.extent});
+      bytes *= bound.extent;
+    }
+    TgtArgs[i] = descriptor->base_addr;
+    ArgPtrs[i] = hostDescriptor->base_addr;
+    ArgSizes[i] = bytes;
+  }
+  return arrayBounds;
+}
+
 L2JitMetas *JitManager::getOrCompileKernel(void *JitCode, int64_t NumArgs,
                                            void **TgtArgs, int64_t *ArgSizes,
                                            void **ArgPtrs, int64_t *ArgTypes) {
@@ -578,10 +655,13 @@ L2JitMetas *JitManager::getOrCompileKernel(void *JitCode, int64_t NumArgs,
     return shapeArgInfoMap;
   };
 
-  auto *l1Cache = cacheManager.tryGetL1JitMetas(JitCode);
+  const L1JitMetas *l1Cache = cacheManager.tryGetL1JitMetas(JitCode);
   if (l1Cache) {
-    auto l2CacheKey = cacheManager.getL2JitMetasKey(
-        NumArgs, TgtArgs, ArgSizes, JitCode, l1Cache->shapeArgInfoMap);
+    auto arrayBounds = resolveDescriptors(l1Cache->descriptorArgs, TgtArgs,
+                                          ArgPtrs, ArgSizes);
+    auto l2CacheKey =
+        cacheManager.getL2JitMetasKey(NumArgs, TgtArgs, ArgSizes, JitCode,
+                                      l1Cache->shapeArgInfoMap, arrayBounds);
     auto *l2Cache = cacheManager.tryGetL2JitMetas(l2CacheKey);
     if (l2Cache) {
       // L1Cache hit, L2Cache hit
@@ -589,35 +669,29 @@ L2JitMetas *JitManager::getOrCompileKernel(void *JitCode, int64_t NumArgs,
     } else {
       // L1Cache hit, L2Cache does not hit
       //
-      auto moduleRef = preprocessModuleOp(l1Cache->module.get(), NumArgs,
-                                          TgtArgs, ArgPtrs, ArgSizes, ArgTypes);
+      auto moduleRef =
+          preprocessModuleOp(l1Cache->module.get(), NumArgs, TgtArgs, ArgPtrs,
+                             ArgSizes, ArgTypes, arrayBounds);
       auto kernelFunc = lowerToStableHLO(moduleRef.get());
       return createL2JitMetas(l2CacheKey, kernelFunc, l1Cache);
     }
   } else {
     // Neither L1Cache nor L2Cache hit: parse the JitCode, and save it with
     // what the first lowering tells about the arguments.
-    char *JitCodeC = reinterpret_cast<char *>(JitCode);
-    mlir::ParserConfig parserConfig(&this->context);
-    mlir::OwningOpRef<mlir::ModuleOp> module =
-        mlir::parseSourceString<mlir::ModuleOp>(JitCodeC, parserConfig);
-    if (!module) {
-      llvm::errs() << "Module not extracted!\n";
-      std::exit(EXIT_FAILURE);
-    }
-
-    auto moduleRef = preprocessModuleOp(module.get(), NumArgs, TgtArgs, ArgPtrs,
-                                        ArgSizes, ArgTypes);
+    L1JitMetas kernel = parseKernel(JitCode);
+    auto arrayBounds =
+        resolveDescriptors(kernel.descriptorArgs, TgtArgs, ArgPtrs, ArgSizes);
+    auto moduleRef =
+        preprocessModuleOp(kernel.module.get(), NumArgs, TgtArgs, ArgPtrs,
+                           ArgSizes, ArgTypes, arrayBounds);
     auto kernelFunc = lowerToStableHLO(moduleRef.get());
 
-    auto shapeInfoMap = getShapeArgInfoMap(kernelFunc);
-    auto l2Key = cacheManager.getL2JitMetasKey(NumArgs, TgtArgs, ArgSizes,
-                                               JitCode, shapeInfoMap);
-    const L1JitMetas *l1 = cacheManager.saveL1JitMetas(
-        JitCode,
-        L1JitMetas{.module = std::move(module),
-                   .kernelFingerprint = std::hash<std::string>{}(JitCodeC),
-                   .shapeArgInfoMap = std::move(shapeInfoMap)});
+    kernel.shapeArgInfoMap = getShapeArgInfoMap(kernelFunc);
+    auto l2Key =
+        cacheManager.getL2JitMetasKey(NumArgs, TgtArgs, ArgSizes, JitCode,
+                                      kernel.shapeArgInfoMap, arrayBounds);
+    const L1JitMetas *l1 =
+        cacheManager.saveL1JitMetas(JitCode, std::move(kernel));
     return createL2JitMetas(l2Key, kernelFunc, l1);
   }
 }
@@ -688,6 +762,21 @@ void JitManager::prepareInputBuffers(
     if (arg.isLiteral) {
       continue;
     }
+    // The kernel may write to arg, so no other cached tensor may share its
+    // memory, e.g. k1(a(1,3)) after k2(a). Two args of this launch can only
+    // share memory that is not written to (a rule of Fortran).
+    size_t argBytes = getDTypeSizeInByte(arg.dtype);
+    for (int64_t dimSize : arg.shape) {
+      argBytes *= dimSize;
+    }
+    for (auto [dataSrc, cachedSize] :
+         deviceManager.deviceBuffersCache.findOverlapping(arg.data, argBytes)) {
+      if (dataSrc != arg.data) {
+        deviceManager.writeBack(dataSrc);
+        deviceManager.deviceBuffersCache.deleteEntry(dataSrc,
+                                                     deviceManager.api_);
+      }
+    }
     auto cached = deviceManager.deviceBuffersCache.getBuffers(arg.data);
     if (!cached.has_value()) {
       continue;
@@ -710,14 +799,11 @@ void JitManager::prepareInputBuffers(
     }
     // if the shard slice we want is not the one in the device buffer cache, we
     // need to write the dirty back to the host and invalidate the buffer!
-    size_t cachedBytes = (*cached)[0].elementSize;
-    for (int64_t dimSize : (*cached)[0].fullShape) {
-      cachedBytes *= dimSize;
-    }
     // TODO: we can actually check if the device buffer is dirty, else we can
     // directly invalidate it. ignore if we have better way to do this.
-    deviceManager.moveDataToHostBuffer(arg.data, cachedBytes);
-    deviceManager.invalidateDeviceBuffers(arg.data, cachedBytes);
+    deviceManager.writeBack(arg.data);
+    deviceManager.deviceBuffersCache.deleteEntry(arg.data,
+                                                 deviceManager.api_);
   }
 
   // TODO: this should be parallelized

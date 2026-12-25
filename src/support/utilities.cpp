@@ -12,6 +12,8 @@
 
 bool isLiteralTy(int64_t argType) { return (bool)(argType & 0x100); }
 
+bool isTargetParamTy(int64_t argType) { return (bool)(argType & 0x20); }
+
 // FIXME: does not cover full situations, can be false negative.
 bool isDynamicShape(mlir::Type type) {
   if (auto ref = llvm::dyn_cast<fir::ReferenceType>(type)) {

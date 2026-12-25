@@ -2,6 +2,7 @@
 
 // #include "mlir/Conversion/Polymer/Transforms/FoldSCFIf.h"
 
+#include "flang/Optimizer/Dialect/FIROps.h"
 #include "mlir/Analysis/SliceAnalysis.h"
 #include "mlir/Dialect/Affine/Analysis/AffineAnalysis.h"
 #include "mlir/Dialect/Affine/Analysis/AffineStructures.h"
@@ -20,6 +21,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Types.h"
 #include "mlir/IR/Value.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Transforms/DialectConversion.h"
@@ -39,62 +41,73 @@ namespace xla_jit {
 
 #define DEBUG_TYPE "fold-scf-if"
 
-static bool hasSingleStore(Block *block) {
-  llvm::SetVector<mlir::Value> memrefs;
+// Two fir.convert of the same array are the same memory.
+static Value getBase(Value memref) {
+  while (auto convertOp = memref.getDefiningOp<fir::ConvertOp>()) {
+    memref = convertOp.getValue();
+  }
+  return memref;
+}
 
+// True if op, or an op nested in it, uses the memory of `base`.
+static bool accesses(Operation &op, Value base) {
+  return op
+      .walk([&](Operation *inner) {
+        return llvm::any_of(inner->getOperands(),
+                            [&](Value v) { return getBase(v) == base; })
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+// True if every store of the block can move behind the if.
+static bool canLiftStores(Block *block) {
   for (Operation &op : block->getOperations()) {
-    if (isa<mlir::affine::AffineStoreOp, memref::StoreOp>(op)) {
-      mlir::Value memref = op.getOperand(1);
-      if (memrefs.count(memref))
+    // The indices should be defined above the current block.
+    ValueRange indices;
+    if (auto storeOp = dyn_cast<mlir::affine::AffineStoreOp>(op)) {
+      indices = storeOp.getMapOperands();
+    } else if (auto storeOp = dyn_cast<memref::StoreOp>(op)) {
+      indices = storeOp.getIndices();
+    } else {
+      continue;
+    }
+    if (llvm::any_of(indices, [&](mlir::Value operand) {
+          return operand.getParentBlock() == block;
+        })) {
+      return false;
+    }
+    // Nothing in the block may use the memory after the store, e.g.
+    //   r = 0; do k = 1, 3; r = r + x(k); end do
+    Value base = getBase(op.getOperand(1));
+    for (Operation *next = op.getNextNode(); next; next = next->getNextNode()) {
+      if (accesses(*next, base)) {
         return false;
-
-      // The indices should be defined above the current block.
-      if (auto storeOp = dyn_cast<mlir::affine::AffineStoreOp>(op)) {
-        if (llvm::any_of(storeOp.getMapOperands(), [&](mlir::Value operand) {
-              return operand.getParentBlock() == block;
-            }))
-          return false;
-      } else if (auto storeOp = dyn_cast<memref::StoreOp>(op)) {
-        if (llvm::any_of(storeOp.getIndices(), [&](mlir::Value operand) {
-              return operand.getParentBlock() == block;
-            }))
-          return false;
       }
-
-      memrefs.insert(memref);
     }
   }
   return true;
 }
 
-/// ---------------------- LiftStoreOps ------------------------------
-
-static bool hasMatchingStores(ArrayRef<Block *> blocks) {
-  if (blocks.size() <= 1)
-    return true;
-
-  llvm::SetVector<mlir::Value> setUnion;
-
-  for (Block *block : blocks.drop_front()) {
-    llvm::SetVector<mlir::Value> memrefs;
-
-    for (Operation &op : block->getOperations())
-      if (isa<memref::StoreOp, mlir::affine::AffineStoreOp>(op)) {
-        mlir:: Value memref = op.getOperand(1);
-        assert(!memrefs.count(memref) &&
-               "Should only apply on blocks that contain single store to each "
-               "memref.");
-
-        memrefs.insert(op.getOperand(1));
-      }
-
-    bool wasEmpty = setUnion.empty();
-    if (!wasEmpty && setUnion.set_union(memrefs))
-      return false;
-  }
-
-  return true;
+// True if the block can run when the condition is false.
+static bool onlyReads(Block *block) {
+  return !block
+              ->walk([](Operation *op) {
+                if (op->hasTrait<OpTrait::HasRecursiveMemoryEffects>()) {
+                  return WalkResult::advance();
+                }
+                auto effects = dyn_cast<MemoryEffectOpInterface>(op);
+                if (!effects || (!effects.hasNoEffect() &&
+                                 !effects.onlyHasEffect<MemoryEffects::Read>())) {
+                  return WalkResult::interrupt();
+                }
+                return WalkResult::advance();
+              })
+              .wasInterrupted();
 }
+
+/// ---------------------- LiftStoreOps ------------------------------
 
 namespace {
 struct MemRefStoreInfo {
@@ -105,13 +118,28 @@ struct MemRefStoreInfo {
 };
 } // namespace
 
-static void getMemRefStoreInfo(Block *block,
-                               llvm::MapVector<mlir::Value, MemRefStoreInfo> &storeInfo) {
-  unsigned ord = 0;
+// Add the stores of the block to storeInfo. Fails if the memory already has an
+// entry with other indices.
+static LogicalResult
+getMemRefStoreInfo(Block *block,
+                   llvm::MapVector<mlir::Value, MemRefStoreInfo> &storeInfo) {
   for (Operation &op : block->getOperations())
     if (isa<memref::StoreOp, mlir::affine::AffineStoreOp>(op)) {
+      Value base = getBase(op.getOperand(1));
+      auto it = storeInfo.find(base);
+      if (it != storeInfo.end()) {
+        // Same kind of store, same operands but for the value, same affine map.
+        Operation *other = it->second.source;
+        if (op.getName() != other->getName() ||
+            op.getAttrDictionary() != other->getAttrDictionary() ||
+            op.getOperands().drop_front(2) !=
+                other->getOperands().drop_front(2)) {
+          return failure();
+        }
+        continue;
+      }
       MemRefStoreInfo info;
-      info.index = ord++;
+      info.index = storeInfo.size();
       info.type = op.getOperand(0).getType();
       info.source = &op;
 
@@ -120,23 +148,23 @@ static void getMemRefStoreInfo(Block *block,
       else if (auto storeOp = dyn_cast<mlir::affine::AffineStoreOp>(op))
         info.operands = storeOp.getMapOperands();
 
-      storeInfo[op.getOperand(1)] = info;
+      storeInfo[base] = info;
     }
+  return success();
 }
 
 static LogicalResult liftStoreOps(scf::IfOp ifOp, func::FuncOp f,
                                   OpBuilder &b) {
 
   Location loc = ifOp.getLoc();
-  // An scf.if without else (e.g. Fortran `IF (c) x = y`) has a null else
-  // block; only compare stores when both blocks exist.
-  if (ifOp.elseBlock() &&
-      !hasMatchingStores({ifOp.thenBlock(), ifOp.elseBlock()})) {
+  llvm::MapVector<Value, MemRefStoreInfo> storeInfo;
+  if (failed(getMemRefStoreInfo(ifOp.thenBlock(), storeInfo))) {
     return failure();
   }
-
-  llvm::MapVector<Value, MemRefStoreInfo> storeInfo;
-  getMemRefStoreInfo(ifOp.thenBlock(), storeInfo);
+  if (ifOp.elseBlock() &&
+      failed(getMemRefStoreInfo(ifOp.elseBlock(), storeInfo))) {
+    return failure();
+  }
 
   SmallVector<Type> storeTypes(storeInfo.size());
   for (auto &info : storeInfo)
@@ -155,60 +183,60 @@ static LogicalResult liftStoreOps(scf::IfOp ifOp, func::FuncOp f,
   scf::IfOp newIfOp = b.create<scf::IfOp>(loc, resultTypes, ifOp.getCondition(),
                                           /*withElseRegion=*/true);
 
+  unsigned numExistingResults = ifOp.getNumResults();
+  // source is null for an if without else (e.g. Fortran `IF (c) x = y`).
   auto cloneBlock = [&](Block *target, Block *source) {
     IRMapping vmap;
-
-    scf::YieldOp yieldOp = cast<scf::YieldOp>(source->getTerminator());
-    unsigned numExistingResults = yieldOp.getResults().size();
     SmallVector<mlir::Value> results(numExistingResults + storeInfo.size());
 
     OpBuilder::InsertionGuard g(b);
     b.setInsertionPointToStart(target);
 
-    for (Operation &op : source->getOperations()) {
-      if (isa<memref::StoreOp, mlir::affine::AffineStoreOp>(op)) {
-        mlir::Value memref = op.getOperand(1);
-        mlir::Value toStore = op.getOperand(0);
-        results[storeInfo[memref].index + numExistingResults] =
-            vmap.lookupOrDefault(toStore);
-      } else if (!isa<scf::YieldOp>(op)) {
-        b.clone(op, vmap);
+    if (source) {
+      for (Operation &op : source->getOperations()) {
+        if (isa<memref::StoreOp, mlir::affine::AffineStoreOp>(op)) {
+          results[storeInfo[getBase(op.getOperand(1))].index +
+                  numExistingResults] = vmap.lookupOrDefault(op.getOperand(0));
+        } else if (!isa<scf::YieldOp>(op)) {
+          b.clone(op, vmap);
+        }
       }
+      for (auto operand :
+           llvm::enumerate(source->getTerminator()->getOperands()))
+        results[operand.index()] = vmap.lookupOrDefault(operand.value());
     }
 
-    for (auto operand : llvm::enumerate(yieldOp.getOperands()))
-      results[operand.index()] = vmap.lookupOrDefault(operand.value());
+    // Memory that only the other block stores to keeps its value: yield a load
+    // of it. The indices are defined above the if (see canLiftStores).
+    for (auto &[base, info] : storeInfo) {
+      Value &result = results[info.index + numExistingResults];
+      if (result) {
+        continue;
+      }
+      Value memref = info.source->getOperand(1);
+      if (auto storeOp = dyn_cast<mlir::affine::AffineStoreOp>(info.source)) {
+        result = b.create<mlir::affine::AffineLoadOp>(
+            loc, memref, storeOp.getAffineMap(), info.operands);
+      } else {
+        result = b.create<memref::LoadOp>(loc, memref, info.operands);
+      }
+    }
 
     b.create<scf::YieldOp>(loc, results);
   };
 
   cloneBlock(newIfOp.thenBlock(), ifOp.thenBlock());
-  if (ifOp.elseBlock()) {
-    cloneBlock(newIfOp.elseBlock(), ifOp.elseBlock());
-  } else {
-    // No else: each memref keeps its old value, so the else branch yields a
-    // load of it. The indices are defined above the if (see hasSingleStore).
-    OpBuilder::InsertionGuard g(b);
-    b.setInsertionPointToStart(newIfOp.elseBlock());
-    SmallVector<mlir::Value> results(storeInfo.size());
-    for (auto &[memref, info] : storeInfo) {
-      if (auto storeOp = dyn_cast<mlir::affine::AffineStoreOp>(info.source)) {
-        results[info.index] = b.create<mlir::affine::AffineLoadOp>(
-            loc, memref, storeOp.getAffineMap(), info.operands);
-      } else {
-        results[info.index] =
-            b.create<memref::LoadOp>(loc, memref, info.operands);
-      }
-    }
-    b.create<scf::YieldOp>(loc, results);
+  cloneBlock(newIfOp.elseBlock(), ifOp.elseBlock());
+  // The results of the old if come first in the new one.
+  for (unsigned i = 0; i < numExistingResults; ++i) {
+    ifOp.getResult(i).replaceAllUsesWith(newIfOp.getResult(i));
   }
 
   b.setInsertionPointAfter(newIfOp);
 
   for (auto &p : storeInfo) {
-    mlir::Value memref;
-    MemRefStoreInfo info;
-    std::tie(memref, info) = p;
+    const MemRefStoreInfo &info = p.second;
+    Value memref = info.source->getOperand(1);
 
     if (auto storeOp = dyn_cast<mlir::affine::AffineStoreOp>(info.source))
       b.create<mlir::affine::AffineStoreOp>(
@@ -229,8 +257,8 @@ static bool processLiftStoreOps(func::FuncOp f, OpBuilder &b) {
   bool changed = false;
 
   f.walk([&](scf::IfOp ifOp) {
-    if (!hasSingleStore(ifOp.thenBlock()) ||
-        (ifOp.elseBlock() && !hasSingleStore(ifOp.elseBlock())))
+    if (!canLiftStores(ifOp.thenBlock()) ||
+        (ifOp.elseBlock() && !canLiftStores(ifOp.elseBlock())))
       return;
     if (failed(liftStoreOps(ifOp, f, b)))
       return;
@@ -248,8 +276,9 @@ static bool foldSCFIf(scf::IfOp ifOp, func::FuncOp f, OpBuilder &b) {
 
   LLVM_DEBUG(llvm::dbgs() << "Working on ifOp: " << ifOp << "\n\n");
 
-  if (!hasSingleStore(ifOp.thenBlock()) ||
-      (ifOp.elseBlock() && !hasSingleStore(ifOp.elseBlock())))
+  // Both blocks will run, whatever the condition is.
+  if (!onlyReads(ifOp.thenBlock()) ||
+      (ifOp.elseBlock() && !onlyReads(ifOp.elseBlock())))
     return false;
 
   OpBuilder::InsertionGuard g(b);
@@ -310,7 +339,9 @@ struct FoldSCFIfPass
     auto ctx = getOperation()->getContext();
     IRRewriter rewriter(funcOp.getContext());
     processLiftStoreOps(funcOp, rewriter);
-    process(funcOp, rewriter);
+    // process() folds one scf.if.
+    while (process(funcOp, rewriter)) {
+    }
     return;
   }
 };

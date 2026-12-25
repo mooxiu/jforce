@@ -18,6 +18,7 @@ add_library(JitTransforms STATIC
   MemOpsFoldingPass.cpp
   CleanTempsPass.cpp
   AnnotatePass.cpp
+  DescriptorArgsPass.cpp
   AliasingPass.cpp
   MarkDeadArgsPass.cpp
   ShapeInferPass.cpp
@@ -25,6 +26,7 @@ add_library(JitTransforms STATIC
   WorkdistributeToStableHLOPass.cpp
   TranslatePass.cpp # INFO: intend to replace WorkdistributeToStableHLOPass.cpp 
   CleanFIRLoopPass.cpp
+  PrivatizeScalarsPass.cpp
   OptimizingMemOpsPass.cpp
   CleanFIROpsPass.cpp
   OutlineAffinePass.cpp
@@ -69,6 +71,7 @@ target_link_libraries(JitTransforms
     MLIRShapeDialect
     MLIRQuantDialect
     MLIRMathDialect
+    MLIRMathTransforms
     MLIRArithDialect
     MLIRGPUDialect
     MLIRIR

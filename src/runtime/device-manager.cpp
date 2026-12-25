@@ -15,6 +15,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <malloc.h>
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
@@ -57,6 +58,21 @@ std::optional<DeviceBufferSlot> DeviceBuffersCache::getBuffer(void *dataSrc,
     return buffers.at(devIdx);
   }
   return std::nullopt;
+}
+
+std::vector<std::pair<void *, size_t>>
+DeviceBuffersCache::findOverlapping(void *begin, size_t size) {
+  std::shared_lock<std::shared_mutex> rLock(this->mtx);
+  const auto start = reinterpret_cast<uintptr_t>(begin);
+  std::vector<std::pair<void *, size_t>> found;
+  for (const auto &[dataSrc, buffers] : deviceBuffersMap) {
+    const auto cachedStart = reinterpret_cast<uintptr_t>(dataSrc);
+    const size_t cachedSize = buffers.at(0).getFullBytes();
+    if (cachedStart < start + size && start < cachedStart + cachedSize) {
+      found.emplace_back(dataSrc, cachedSize);
+    }
+  }
+  return found;
 }
 
 // Try insert or update with buffer.
@@ -610,8 +626,22 @@ int DeviceManager::getDeviceId(PJRT_Device *device) const {
 // }
 //
 
+// The plugin has just copied [forgedTgtPtr, forgedTgtPtr + size) from the host,
+// so the cached tensors that share this memory are out of date.
 bool DeviceManager::invalidateDeviceBuffers(void *forgedTgtPtr, size_t size) {
-  deviceBuffersCache.deleteEntry(forgedTgtPtr, this->api_);
+  auto *begin = static_cast<std::byte *>(forgedTgtPtr);
+  for (auto [dataSrc, cachedSize] :
+       deviceBuffersCache.findOverlapping(forgedTgtPtr, size)) {
+    auto *cachedBegin = static_cast<std::byte *>(dataSrc);
+    if (cachedBegin < begin || cachedBegin + cachedSize > begin + size) {
+      // Only a part of the tensor is new, the rest may be newer on the device.
+      // e.g. target update to(a(7:8)), and a kernel has changed a(1:12)
+      std::vector<std::byte> newData(begin, begin + size);
+      writeBack(dataSrc);
+      std::copy(newData.begin(), newData.end(), begin);
+    }
+    deviceBuffersCache.deleteEntry(dataSrc, this->api_);
+  }
   return true;
 };
 
@@ -705,10 +735,21 @@ static void scatterShardToHost(const std::byte *shard, std::byte *full,
   }
 }
 
+// Bring [hostPtr, hostPtr + size) up to date. The range may be a part of a
+// cached tensor (target update from(a(3:5))), or hold several of them (its
+// columns were passed to kernels one by one). A cached tensor is always read as
+// a whole. If there is none, no kernel has used this memory.
+void DeviceManager::moveDataToHostBuffer(void *hostPtr, size_t size) {
+  for (auto [dataSrc, cachedSize] :
+       deviceBuffersCache.findOverlapping(hostPtr, size)) {
+    writeBack(dataSrc);
+  }
+}
+
 // Read every distinct shard into a temporary dense buffer, then scatter it to
 // its place in hostPtr. Devices holding the same shard (replicated axes) are
 // read once.
-void DeviceManager::moveDataToHostBuffer(void *hostPtr, size_t size) {
+void DeviceManager::writeBack(void *hostPtr) {
   auto buffersOptional = deviceBuffersCache.getBuffers(hostPtr);
   if (!buffersOptional.has_value()) {
     llvm::errs() << "Can not find related buffer!\n";
@@ -721,16 +762,6 @@ void DeviceManager::moveDataToHostBuffer(void *hostPtr, size_t size) {
   }
   llvm::ArrayRef<int64_t> fullShape = buffers[0].fullShape;
   const size_t elementSize = buffers[0].elementSize;
-  size_t fullBytes = elementSize;
-  for (int64_t dimSize : fullShape) {
-    fullBytes *= dimSize;
-  }
-  if (elementSize == 0 || fullBytes != size) {
-    llvm::errs() << "Readback of " << hostPtr << ": expected " << size
-                 << " bytes, the cached tensor has " << fullBytes
-                 << " bytes (partial readback is not supported).\n";
-    std::exit(EXIT_FAILURE);
-  }
 
   llvm::SmallVector<const DeviceBufferSlot *> toRead;
   for (const DeviceBufferSlot &slot : buffers) {
@@ -793,6 +824,11 @@ void DeviceManager::moveDataToHostBuffer(void *hostPtr, size_t size) {
   }
 }
 
+// The plugin is about to free hostPtr. It does not tell the size, but it got
+// the memory from malloc.
 void DeviceManager::destroyHostBoundBuffers(void *hostPtr) {
-  this->invalidateDeviceBuffers(hostPtr, 0);
+  for (auto [dataSrc, cachedSize] : deviceBuffersCache.findOverlapping(
+           hostPtr, malloc_usable_size(hostPtr))) {
+    deviceBuffersCache.deleteEntry(dataSrc, this->api_);
+  }
 };
