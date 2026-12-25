@@ -1,0 +1,32 @@
+--- a/source/rimp2_energy_whole_KERN.f90
++++ b/source/rimp2_energy_whole_KERN.f90
+@@ -446,6 +446,7 @@
+ 
+       ! local data
+       double precision,save :: E2_omp
++      double precision :: B32J(NAUXBASD*NVIR,NACT)
+       double precision,allocatable,dimension(:,:,:),save :: QVV
+ #ifdef CPU
+         !$omp threadprivate(E2_omp,QVV)
+@@ -467,10 +468,11 @@
+ 
+       E2_omp = 0.0D00
+       ALLOCATE(QVV(NVIR,NQVV,NVIR))
++      B32J = B32
+ 
+ #if defined(NVBLAS) || defined(CUBLAS) || defined(CUBLASXT) || defined(HIPBLAS) || defined(JFORCE)
+         !$omp target enter data map(alloc: QVV) 
+-        !$omp target enter data map(to: eij,eab,B32) 
++        !$omp target enter data map(to: eij,eab,B32,B32J) 
+ #endif
+ 
+ #ifdef CPU
+@@ -485,7 +487,7 @@
+             iQVV = NQVV
+           ENDIF
+ 
+-          CALL RIMP2_ENERGYIJ(E2_omp, B32(1,IACT),B32(1,JACT),           &
++          CALL RIMP2_ENERGYIJ(E2_omp, B32(1,IACT),B32J(1,JACT),           &
+                  eij,eab, QVV,IACT,JACT,NACT, NVIR,NAUXBASD,iQVV)
+ 
+         ENDDO
