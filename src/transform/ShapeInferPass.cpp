@@ -316,6 +316,26 @@ struct ShapeInferPass
             mmtOp.replaceAllUsesWith(neoOp.getResult());
             mmtOp.erase();
           })
+          .Case<hlfir::TransposeOp>([&](hlfir::TransposeOp transposeOp) {
+            // TRANSPOSE(A): A(M,N) -> (N,M)
+            auto res = transposeOp.getResult();
+            if (!isDynamicShape(res.getType())) {
+              return;
+            }
+            auto inputTyInfo =
+                inspectTypeInfo(transposeOp.getArray().getType());
+            assert(!inputTyInfo.isDynamic && inputTyInfo.rank == 2);
+            llvm::SmallVector<int64_t> resShape{inputTyInfo.shape[1],
+                                                inputTyInfo.shape[0]};
+            opBuilder.setInsertionPoint(transposeOp);
+            auto neoOp = hlfir::TransposeOp::create(
+                opBuilder, transposeOp.getLoc(),
+                convertToStaticShape(res.getType(), resShape),
+                transposeOp.getArray());
+            shapeMap[neoOp] = resShape;
+            transposeOp.replaceAllUsesWith(neoOp.getResult());
+            transposeOp.erase();
+          })
           .Case<hlfir::ReshapeOp>([&](hlfir::ReshapeOp reshapeOp) {
             // %18 = hlfir.reshape %bi %17 -> !hlfir.expr<?x?xf64>, where %17
             // is the array constructor [420, 93].
@@ -433,6 +453,20 @@ struct ShapeInferPass
     });
   }
 
+  // The passes after this one expect static shapes.
+  LogicalResult checkStaticShapes(func::FuncOp funcOp) {
+    WalkResult result = funcOp.walk([](Operation *op) {
+      for (Type type : op->getResultTypes()) {
+        if (isDynamicShape(type)) {
+          op->emitError("shape is still dynamic after shape inference");
+          return WalkResult::interrupt();
+        }
+      }
+      return WalkResult::advance();
+    });
+    return failure(result.wasInterrupted());
+  }
+
   void runOnOperation() override {
     PROFILE_SCOPE("shape infer", Phase::LOWERING_SHAPE_INFER);
     sliceShiftMap.clear();
@@ -442,6 +476,9 @@ struct ShapeInferPass
 
     shapeInferenceInternal(opBuilder, funcOp);
     setSliceShiftAsAttr(opBuilder, funcOp);
+    if (failed(checkStaticShapes(funcOp))) {
+      signalPassFailure();
+    }
   }
 };
 } // namespace
