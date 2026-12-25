@@ -16,3 +16,12 @@ func.func @min_max(%a: tensor<f64>, %b: tensor<f64>) -> (tensor<f64>, tensor<f64
   %1 = arith.minnumf %a, %b : tensor<f64>
   return %0, %1 : tensor<f64>, tensor<f64>
 }
+
+// CHECK-LABEL: func.func @is_nan(
+// CHECK-SAME:    %[[A:.*]]: tensor<4xf64>)
+// CHECK-NEXT:    %[[NAN:.*]] = stablehlo.compare NE, %[[A]], %[[A]]
+// CHECK-NEXT:    return %[[NAN]] : tensor<4xi1>
+func.func @is_nan(%a: tensor<4xf64>) -> tensor<4xi1> {
+  %0 = math.isnan %a : tensor<4xf64>
+  return %0 : tensor<4xi1>
+}

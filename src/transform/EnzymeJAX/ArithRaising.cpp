@@ -30,6 +30,13 @@ namespace xla_jit {
 } // namespace xla_jit
 
 namespace {
+// isnan %a -> %a != %a: only NaN is not equal to itself.
+static Value emitIsNaN(OpBuilder &builder, Location loc, Value val) {
+  return stablehlo::CompareOp::create(builder, loc, val, val,
+                                      stablehlo::ComparisonDirection::NE,
+                                      stablehlo::ComparisonType::FLOAT);
+}
+
 struct ArithRaisingPass
     : public xla_jit::impl::ArithRaisingPassBase<ArithRaisingPass> {
   void runOnOperation() override {
@@ -335,8 +342,7 @@ struct ArithRaisingPass
         return;
 
       OpBuilder builder(maxOp);
-      Value isLhsNaN =
-          math::IsNaNOp::create(builder, maxOp.getLoc(), maxOp.getLhs());
+      Value isLhsNaN = emitIsNaN(builder, maxOp.getLoc(), maxOp.getLhs());
       Value max = stablehlo::MaxOp::create(builder, maxOp.getLoc(),
                                            maxOp.getLhs(), maxOp.getRhs());
       Value res = stablehlo::SelectOp::create(builder, maxOp.getLoc(), isLhsNaN,
@@ -345,13 +351,12 @@ struct ArithRaisingPass
       maxOp.erase();
     });
     op->walk([=](arith::MinNumFOp minOp) {
-      // maxnumf %a,%b -> select(isnan(%a), %b, min(%a, %b))
+      // minnumf %a,%b -> select(isnan(%a), %b, min(%a, %b))
       if (!true || !isa<RankedTensorType>(minOp.getResult().getType()))
         return;
 
       OpBuilder builder(minOp);
-      Value isLhsNaN =
-          math::IsNaNOp::create(builder, minOp.getLoc(), minOp.getLhs());
+      Value isLhsNaN = emitIsNaN(builder, minOp.getLoc(), minOp.getLhs());
       Value min = stablehlo::MinOp::create(builder, minOp.getLoc(),
                                            minOp.getLhs(), minOp.getRhs());
       Value res = stablehlo::SelectOp::create(builder, minOp.getLoc(), isLhsNaN,
@@ -359,27 +364,16 @@ struct ArithRaisingPass
       minOp.replaceAllUsesWith(res);
       minOp.erase();
     });
-    // op->walk([=](math::IsNaNOp nanOp) {
-    //   if (!true || !isa<RankedTensorType>(nanOp.getResult().getType()))
-    //     return;
-    //
-    //   OpBuilder builder(nanOp);
-    //
-    //   Value isFinite = stablehlo::IsFiniteOp::create(builder, nanOp.getLoc(),
-    //                                                  nanOp.getOperand());
-    //   Value isNotFinite =
-    //       stablehlo::NotOp::create(builder, nanOp.getLoc(), isFinite);
-    //
-    //   Value isNotInf = stablehlo::NotOp::create(
-    //       builder, nanOp.getLoc(),
-    //       chlo::IsInfOp::create(builder, nanOp.getLoc(), nanOp.getOperand()));
-    //
-    //   Value isNaN = stablehlo::AndOp::create(builder, nanOp.getLoc(),
-    //                                          isNotFinite, isNotInf);
-    //
-    //   nanOp.replaceAllUsesWith(isNaN);
-    //   nanOp.erase();
-    // });
+    op->walk([=](math::IsNaNOp nanOp) {
+      if (!isa<RankedTensorType>(nanOp.getResult().getType())) {
+        return;
+      }
+
+      OpBuilder builder(nanOp);
+      nanOp.replaceAllUsesWith(
+          emitIsNaN(builder, nanOp.getLoc(), nanOp.getOperand()));
+      nanOp.erase();
+    });
     // op->walk([=](complex::ConjOp addOp) {
     //   if (!isa<RankedTensorType>(addOp->getResultTypes()[0]))
     //     return;
