@@ -1598,22 +1598,12 @@ static LogicalResult tryRaisingParallelOpToStableHLO(
     } else if (auto pforOp = dyn_cast<affine::AffineParallelOp>(
                    parallelOp.getOperation())) {
 
-      SmallVector<int64_t> dims_to_reduce;
-      for (auto &&[i, expr] :
-           llvm::enumerate(outputMap.getAffineMap().getResults())) {
-        auto dim = cast<AffineDimExpr>(expr);
-        auto operand =
-            dyn_cast<BlockArgument>(outputMap.getOperands()[dim.getPosition()]);
-        if (!operand)
-          continue;
-        if (operand.getOwner()->getParentOp() == pforOp)
-          dims_to_reduce.push_back(operand.getArgNumber());
-      }
-
+      // Use every IV: a value that does not depend on an IV is still added once
+      // per iteration, so it is broadcast along that IV first.
       SmallVector<Value> dsts;
       SmallVector<affine::AffineValueMap> submaps;
-      for (auto idx : dims_to_reduce) {
-        auto dst = mapping.lookup(pforOp.getIVs()[idx]);
+      for (auto iv : pforOp.getIVs()) {
+        auto dst = mapping.lookup(iv);
         dsts.push_back(dst);
         submaps.push_back(maps.lookup(dst));
       }
@@ -1624,10 +1614,8 @@ static LogicalResult tryRaisingParallelOpToStableHLO(
       SmallVector<int64_t> redshape;
       SmallVector<AffineExpr> newExprs;
       for (auto &&[i, expr] :
-           llvm::enumerate(outputMap.getAffineMap().getResults())) {
-        auto dim = cast<AffineDimExpr>(expr);
-        auto operand =
-            dyn_cast<BlockArgument>(outputMap.getOperands()[dim.getPosition()]);
+           llvm::enumerate(outputMap2.getAffineMap().getResults())) {
+        auto operand = dyn_cast<BlockArgument>(getIVForExpr(outputMap2, expr));
         if (!operand)
           continue;
         if (operand.getOwner()->getParentOp() == pforOp)
@@ -1793,7 +1781,7 @@ static LogicalResult tryRaisingParallelOpToStableHLO(
       }
 
       SmallVector<Value> vals;
-      for (auto v : outputMap.getOperands()) {
+      for (auto v : outputMap2.getOperands()) {
         auto operand = dyn_cast<BlockArgument>(v);
         if (operand && operand.getOwner()->getParentOp() == pforOp) {
           v = arith::ConstantIndexOp::create(
@@ -1804,8 +1792,8 @@ static LogicalResult tryRaisingParallelOpToStableHLO(
         vals.push_back(v);
       }
       affine::AffineValueMap avm(
-          AffineMap::get(outputMap.getAffineMap().getNumDims(),
-                         outputMap.getAffineMap().getNumSymbols(), newExprs,
+          AffineMap::get(outputMap2.getAffineMap().getNumDims(),
+                         outputMap2.getAffineMap().getNumSymbols(), newExprs,
                          res.getContext()),
           vals);
 
