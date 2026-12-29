@@ -11,7 +11,7 @@
 //--- load.mlir
 // PolyBench fdtd-2d: ey(j, 0) = fict(t).
 // LOAD-LABEL: func.func private @load_raised(
-// LOAD:         "stablehlo.gather"({{.*}}) {{.*}} : (tensor<50xf64>, tensor<1x1xi64>) -> tensor<1xf64>
+// LOAD:         "stablehlo.gather"({{.*}}) {{.*}} : (tensor<50xf64>, tensor<1xi64>) -> tensor<f64>
 // LOAD:         return
 func.func @load(%t: memref<i32>, %fict: memref<50xf64>, %ey: memref<6x5xf64>) {
   %0 = affine.load %t[] : memref<i32>
@@ -43,11 +43,11 @@ func.func @store(%t: memref<i32>, %x: memref<5xf64>, %y: memref<6x5xf64>) {
 // out of bounds.
 // COND-LABEL: func.func private @conditional_raised(
 // COND:         %[[MASK:.*]] = stablehlo.compare GE
-// COND-DAG:     %[[M:.*]] = stablehlo.broadcast_in_dim %[[MASK]], dims = [0] : (tensor<5xi1>) -> tensor<5xi1>
-// COND-DAG:     %[[OUT:.*]] = stablehlo.constant dense<-1> : tensor<5xi64>
-// COND:         %[[IDX:.*]] = stablehlo.select %[[M]], %{{.*}}, %[[OUT]] : tensor<5xi1>, tensor<5xi64>
-// COND:         %[[IDX2:.*]] = stablehlo.reshape %[[IDX]] : (tensor<5xi64>) -> tensor<5x1xi64>
-// COND:         "stablehlo.scatter"(%arg1, %[[IDX2]],
+// COND:         %[[M:.*]] = stablehlo.broadcast_in_dim %[[MASK]], dims = [0] : (tensor<5xi1>) -> tensor<5xi1>
+// COND:         %[[OUT:.*]] = stablehlo.constant dense<-1> : tensor<5x1xi64>
+// COND:         %[[M2:.*]] = stablehlo.broadcast_in_dim %[[M]], dims = [0] : (tensor<5xi1>) -> tensor<5x1xi1>
+// COND:         %[[IDX:.*]] = stablehlo.select %[[M2]], %{{.*}}, %[[OUT]] : tensor<5x1xi1>, tensor<5x1xi64>
+// COND:         "stablehlo.scatter"(%arg1, %[[IDX]],
 func.func @conditional(%x: memref<5xf64>, %y: memref<10xf64>) {
   affine.parallel (%i) = (0) to (5) {
     affine.if affine_set<(d0) : (d0 - 3 >= 0)>(%i) {
@@ -62,7 +62,7 @@ func.func @conditional(%x: memref<5xf64>, %y: memref<10xf64>) {
 // miniWeather set_halo_values_z: if (l == 3) s(n, l) = 0, n only known at
 // runtime. The condition depends on an iv, so does the index.
 // COND-MEMREF-LABEL: func.func private @conditional_memref_raised(
-// COND-MEMREF:         stablehlo.select %{{.*}} : tensor<4xi1>, tensor<4xi64>
+// COND-MEMREF:         stablehlo.select %{{.*}} : tensor<4x2xi1>, tensor<4x2xi64>
 // COND-MEMREF:         "stablehlo.scatter"
 // COND-MEMREF:         (tensor<4x6xf64>, tensor<4x2xi64>, tensor<4xf64>) -> tensor<4x6xf64>
 func.func @conditional_memref(%n: memref<i32>, %s: memref<4x6xf64>) {

@@ -878,11 +878,14 @@ emitIfAsSelect(Operation *ifOp, Value cond, affine::AffineValueMap map,
   return success();
 }
 
-// Builds a flat `[product, numColumns]` index tensor from per-dimension index
+// Builds a `[gridShape..., numColumns]` index tensor from per-dimension index
 // columns, deduplicating induction variables: when the same IV indexes more
 // than one column, the columns share a single grid axis instead of forming a
 // cartesian product. `ivs` is filled with the distinct IVs (one per grid axis,
 // in first-appearance order) and `gridShape` with the extent of each axis.
+// The grid axes are kept multi-dimensional (used as implicit batch dims with
+// index_vector_dim = rank - 1) rather than flattened to a single dimension,
+// whose extent could overflow for large grids.
 static Value buildGatherScatterIndices(
     Location loc, ValueRange indexColumns, OpBuilder &builder,
     llvm::DenseMap<Value, affine::AffineValueMap> &maps,
@@ -973,16 +976,6 @@ static Value buildGatherScatterIndices(
     }
   }
 
-  auto Ty = cast<RankedTensorType>(indices.getType());
-  SmallVector<int64_t> productOfIndices = {1, (int64_t)indexColumns.size()};
-
-  for (auto s : Ty.getShape().drop_back()) {
-    productOfIndices[0] *= s;
-  }
-
-  indices = stablehlo::ReshapeOp::create(builder, loc,
-                                         Ty.clone(productOfIndices), indices);
-
   return indices;
 }
 
@@ -1001,6 +994,8 @@ emitLoadAsGather(Location loc, Value mappedMemref, ValueRange lIndices,
   Value indices =
       buildGatherScatterIndices(loc, lIndices, builder, maps, ivs, outputShape);
 
+  // The grid axes of `indices` act as implicit batch dimensions, so the
+  // gather result directly has shape `outputShape`.
   Value res =
       stablehlo::GatherOp::create(builder, loc, mappedMemref, indices,
                                   stablehlo::GatherDimensionNumbersAttr::get(
@@ -1010,11 +1005,9 @@ emitLoadAsGather(Location loc, Value mappedMemref, ValueRange lIndices,
                                       /*operandBatchingDims*/ {},
                                       /*startIndicesBatchingDims*/ {},
                                       /*startIndexMap*/ startIndexMap,
-                                      /*indexVectorDim*/ 1),
+                                      /*indexVectorDim*/
+                                      (int64_t)outputShape.size()),
                                   sliceSizes);
-
-  auto OT = cast<RankedTensorType>(res.getType());
-  res = stablehlo::ReshapeOp::create(builder, loc, OT.clone(outputShape), res);
 
   affine::AffineValueMap outputMap(
       AffineMap::getMultiDimIdentityMap(ivs.size(), loc.getContext()), ivs);
@@ -1027,7 +1020,8 @@ emitLoadAsGather(Location loc, Value mappedMemref, ValueRange lIndices,
 static Value
 emitStoreAsScatter(Location loc, Value update, Value input, ValueRange sIndices,
                    OpBuilder &builder,
-                   llvm::DenseMap<Value, affine::AffineValueMap> &maps) {
+                   llvm::DenseMap<Value, affine::AffineValueMap> &maps,
+                   const ParallelContext &pc) {
   affine::AffineValueMap updateValueMap = maps.lookup(update);
 
   auto UTy = cast<RankedTensorType>(update.getType());
@@ -1037,10 +1031,8 @@ emitStoreAsScatter(Location loc, Value update, Value input, ValueRange sIndices,
   // dimensions reuses a single axis instead of forming a cartesian product.
   SmallVector<Value> ivs;
   SmallVector<int64_t> gridShape;
-  Value indices = buildGatherScatterIndices(loc, sIndices, builder, maps, ivs,
-                                            gridShape);
-  if (!indices)
-    return nullptr;
+  Value indices =
+      buildGatherScatterIndices(loc, sIndices, builder, maps, ivs, gridShape);
 
   SmallVector<int64_t> scatterDimsToOperandDims;
   for (int64_t i = 0, e = sIndices.size(); i < e; ++i)
@@ -1067,16 +1059,79 @@ emitStoreAsScatter(Location loc, Value update, Value input, ValueRange sIndices,
     return nullptr;
   }
 
-  // Align update to the store indices grid, then flatten to match `indices`.
+  // Align update to the store indices grid; the grid axes act as implicit
+  // batch dimensions of the scatter.
   update = stablehlo::BroadcastInDimOp::create(
       builder, loc, UTy.clone(gridShape), update, broadcastDims);
 
-  update = stablehlo::ReshapeOp::create(
-      builder, loc,
-      RankedTensorType::get(
-          {cast<RankedTensorType>(indices.getType()).getShape()[0]},
-          UTy.getElementType()),
-      update);
+  if (pc.mask) {
+    // Broadcast the mask from its IV-space to the update's grid shape. A
+    // mask axis over an IV the store does not index or-reduces away first:
+    // the update is already known invariant along it (a variant update
+    // bailed above), so the store happens when any lane's mask is set.
+    Value mask = pc.mask;
+    affine::AffineValueMap maskMap = maps.lookup(mask);
+    SmallVector<int64_t> maskBroadcastDims;
+    SmallVector<int64_t> maskReduceDims;
+    for (auto [mi, E] : llvm::enumerate(maskMap.getAffineMap().getResults())) {
+      Value maskIV = getIVForExpr(maskMap, E);
+      bool onGrid = false;
+      for (auto [k, iv] : llvm::enumerate(ivs)) {
+        if (iv == maskIV) {
+          maskBroadcastDims.push_back((int64_t)k);
+          onGrid = true;
+          break;
+        }
+      }
+      if (!onGrid)
+        maskReduceDims.push_back((int64_t)mi);
+    }
+    if (!maskReduceDims.empty()) {
+      auto boolTy = RankedTensorType::get({}, builder.getI1Type());
+      Value initFalse = stablehlo::ConstantOp::create(
+          builder, loc, boolTy,
+          SplatElementsAttr::get(boolTy, builder.getBoolAttr(false)));
+      auto reduce = stablehlo::ReduceOp::create(
+          builder, loc, ValueRange{mask}, ValueRange{initFalse},
+          builder.getDenseI64ArrayAttr(maskReduceDims));
+      Block *body = new Block();
+      reduce.getBody().push_back(body);
+      body->addArgument(boolTy, loc);
+      body->addArgument(boolTy, loc);
+      {
+        OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPointToStart(body);
+        Value ored = stablehlo::OrOp::create(builder, loc, body->getArgument(0),
+                                             body->getArgument(1));
+        stablehlo::ReturnOp::create(builder, loc, ored);
+      }
+      mask = reduce.getResult(0);
+    }
+    auto gridTy = cast<RankedTensorType>(update.getType());
+    auto maskGridTy =
+        RankedTensorType::get(gridTy.getShape(), builder.getI1Type());
+    Value broadcastedMask = stablehlo::BroadcastInDimOp::create(
+        builder, loc, maskGridTy, mask, maskBroadcastDims);
+
+    // A masked-out lane must not write at all: its index expression is
+    // unconstrained and can collide with a live lane's slot, and scatter
+    // applies duplicate indices in unspecified order. Send dead lanes out
+    // of bounds — the scatter drops those updates.
+    auto idxTy = cast<RankedTensorType>(indices.getType());
+    Value minusOne = stablehlo::ConstantOp::create(
+        builder, loc, idxTy,
+        SplatElementsAttr::get(
+            idxTy, builder.getIntegerAttr(idxTy.getElementType(), -1)));
+    auto idxMaskTy =
+        RankedTensorType::get(idxTy.getShape(), builder.getI1Type());
+    SmallVector<int64_t> idxMaskDims;
+    for (int64_t k = 0, e = (int64_t)gridShape.size(); k < e; ++k)
+      idxMaskDims.push_back(k);
+    Value idxMask = stablehlo::BroadcastInDimOp::create(
+        builder, loc, idxMaskTy, broadcastedMask, idxMaskDims);
+    indices =
+        stablehlo::SelectOp::create(builder, loc, idxMask, indices, minusOne);
+  }
 
   auto Ty = cast<RankedTensorType>(input.getType());
   stablehlo::ScatterOp scatter = stablehlo::ScatterOp::create(
@@ -1089,11 +1144,11 @@ emitStoreAsScatter(Location loc, Value update, Value input, ValueRange sIndices,
           /*inputBatchingDims*/ {},
           /*scatterIndicesBatchingDims*/ {},
           /*scatterDimsToOperandDims*/ scatterDimsToOperandDims,
-          /*indexVectorDim*/ 1),
+          /*indexVectorDim*/ (int64_t)gridShape.size()),
       /*indicesAreSorted*/ false,
-      /*uniqueIndices*/ true); // Indices must be unique because otherwise the
-                               // original program had a race [writing to the
-                               // same location across multiple threads].
+      // With a mask, masked-out positions scatter orig back at potentially
+      // repeated indices — uniqueness can only be claimed without a mask.
+      /*uniqueIndices*/ !pc.mask);
   Value res = scatter.getResult(0);
 
   Block *updateBody = new Block();
@@ -2221,12 +2276,6 @@ tryRaisingOpToStableHLO(Operation *op, IRMapping &mapping, OpBuilder &builder,
         needsGeneralScatterGather(accessValueMap);
 
     if (emitAsScatter) {
-      // emitStoreAsScatter would drop the mask and store unconditionally.
-      if (pc.mask) {
-        return op->emitError("conditional affine.store (scatter) is not "
-                             "supported: ")
-               << *op;
-      }
       SmallVector<Value> sIndices;
       for (auto E : accessValueMap.getAffineMap().getResults()) {
         auto [expandedIndex, indexMap] = expandAffineExpr(
@@ -2240,7 +2289,7 @@ tryRaisingOpToStableHLO(Operation *op, IRMapping &mapping, OpBuilder &builder,
 
       Value res = emitStoreAsScatter(
           rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-          update, operand, sIndices, builder, maps);
+          update, operand, sIndices, builder, maps, pc);
       if (!res) {
         auto err = op->emitError("affine.store (scatter) is dependent on "
                                  "less dims than stored value: ")
@@ -2778,7 +2827,8 @@ tryRaisingOpToStableHLO(Operation *op, IRMapping &mapping, OpBuilder &builder,
 
     Value res = emitStoreAsScatter(
         rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-        mapping.lookup(value), mapping.lookup(memref), sIndices, builder, maps);
+        mapping.lookup(value), mapping.lookup(memref), sIndices, builder, maps,
+        pc);
     if (!res) {
       return op->emitError(
                  "memref.store is dependent on less dims than stored value: ")
