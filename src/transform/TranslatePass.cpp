@@ -1021,6 +1021,15 @@ static void translateOperation(
         state.valueMap[toTensorOp.getResult()] =
             state.getTensorValue(opBuilder, toTensorOp.getOperand());
       })
+      .Case([&](arith::IndexCastOp castOp) {
+        // %idx = arith.index_cast %i32 : i32 to index
+        auto outTy = toCorrespondingTensorTy(castOp.getType());
+        Value val = state.getTensorValue(opBuilder, castOp.getIn());
+        if (val.getType() != outTy) {
+          val = stablehlo::ConvertOp::create(opBuilder, castOp.getLoc(), outTy, val).getResult();
+        }
+        state.valueMap[castOp.getResult()] = val;
+      })
       // Affine operations are not considered here, as there will be a
       // LowerAffinePass run before this pass
       .Case<memref::LoadOp>([&](memref::LoadOp loadOp) {
