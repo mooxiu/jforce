@@ -11,8 +11,7 @@
 // (j, i), so the result has to be transposed, not reshaped.
 // ORDER-LABEL: func.func private @order_raised(
 // ORDER:         %[[SEL:.*]] = stablehlo.select {{.*}} : tensor<7x4xi1>, tensor<7x4xf64>
-// ORDER:         %[[T:.*]] = stablehlo.transpose %[[SEL]], dims = [1, 0] : (tensor<7x4xf64>) -> tensor<4x7xf64>
-// ORDER:         %[[UPD:.*]] = stablehlo.reshape %[[T]]
+// ORDER:         %[[UPD:.*]] = stablehlo.broadcast_in_dim %[[SEL]], dims = [1, 0] : (tensor<7x4xf64>) -> tensor<4x7xf64>
 // ORDER:         stablehlo.dynamic_update_slice %arg1, %[[UPD]]
 func.func @order(%x: memref<4x7xf64>, %y: memref<4x7xf64>) {
   affine.parallel (%j, %i) = (0, 0) to (4, 7) {

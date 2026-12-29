@@ -2605,6 +2605,60 @@ tryRaisingOpToStableHLO(Operation *op, IRMapping &mapping, OpBuilder &builder,
           rewriteLocation(storeOp.getLoc(), pc.options.strip_llvm_debuginfo),
           update, reverseDims);
 
+    // Pad before the masked path reads the previous value: a store whose
+    // lane range runs past the buffer (a guarded write of a scratch narrower
+    // than the lane count) slices that value with the range's extent, which
+    // only the padded buffer has.
+    if (needPad) {
+      auto elemType =
+          cast<RankedTensorType>(operand.getType()).getElementType();
+      auto tensorType = RankedTensorType::get({}, elemType);
+      auto padVal = stablehlo::ConstantOp::create(
+          builder,
+          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
+          tensorType, cast<ElementsAttr>(builder.getZeroAttr(tensorType)));
+
+      if (hasDynamicEdgePadding) {
+        auto edgePaddingLow = stablehlo::ConcatenateOp::create(
+            builder,
+            rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
+            dynPadLow, 0);
+        auto edgePaddingHigh = stablehlo::ConcatenateOp::create(
+            builder,
+            rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
+            dynPadHigh, 0);
+        auto interiorPadding = stablehlo::ConcatenateOp::create(
+            builder,
+            rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
+            dynPaddingInterior, 0);
+
+        SmallVector<int64_t> paddedShape(
+            cast<RankedTensorType>(operand.getType()).getShape().size(),
+            ShapedType::kDynamic);
+
+        operand = stablehlo::DynamicPadOp::create(
+            builder,
+            rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
+            cast<RankedTensorType>(operand.getType()).clone(paddedShape),
+            operand, padVal, edgePaddingLow, edgePaddingHigh, interiorPadding);
+      } else {
+        SmallVector<int64_t> paddedShape;
+        SmallVector<int64_t> interior(
+            cast<RankedTensorType>(operand.getType()).getShape().size(), 0);
+        for (auto [sz, low, high] :
+             llvm::zip(cast<RankedTensorType>(operand.getType()).getShape(),
+                       padLow, padHigh)) {
+          paddedShape.push_back(sz + low + high);
+        }
+
+        operand = stablehlo::PadOp::create(
+            builder,
+            rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
+            cast<RankedTensorType>(operand.getType()).clone(paddedShape),
+            operand, padVal, padLow, padHigh, interior);
+      }
+    }
+
     if (pc.mask) {
       Value mask = pc.mask;
       affine::AffineValueMap maskMap = maps.lookup(mask);
@@ -2681,60 +2735,44 @@ tryRaisingOpToStableHLO(Operation *op, IRMapping &mapping, OpBuilder &builder,
           rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo), mask,
           vals[0], vals[1]);
 
-      update = stablehlo::ReshapeOp::create(
-          builder,
-          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-          updateType, maskedUpdate);
-    }
+      SmallVector<int64_t> maskedUpdateBroadcastDims(
+          storeValueMap.getNumResults(), -1);
 
-    if (needPad) {
-      auto elemType =
-          cast<RankedTensorType>(operand.getType()).getElementType();
-      auto tensorType = RankedTensorType::get({}, elemType);
-      auto padVal = stablehlo::ConstantOp::create(
-          builder,
-          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-          tensorType, cast<ElementsAttr>(builder.getZeroAttr(tensorType)));
+      for (auto [i, E] :
+           llvm::enumerate(storeValueMap.getAffineMap().getResults())) {
+        assert(!E.isSymbolicOrConstant()); // constant dims have been removed
+        auto iv = getIVForExpr(storeValueMap, E);
 
-      if (hasDynamicEdgePadding) {
-        auto edgePaddingLow = stablehlo::ConcatenateOp::create(
-            builder,
-            rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-            dynPadLow, 0);
-        auto edgePaddingHigh = stablehlo::ConcatenateOp::create(
-            builder,
-            rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-            dynPadHigh, 0);
-        auto interiorPadding = stablehlo::ConcatenateOp::create(
-            builder,
-            rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-            dynPaddingInterior, 0);
+        for (auto [j, EE] : llvm::enumerate(storeOp.getMap().getResults())) {
+          if (EE.isSymbolicOrConstant())
+            continue;
 
-        SmallVector<int64_t> paddedShape(
-            cast<RankedTensorType>(operand.getType()).getShape().size(),
-            ShapedType::kDynamic);
+          int ivPos = 0;
+          for (int e = storeOp.getMap().getNumDims(); ivPos < e; ++ivPos) {
+            if (EE.isFunctionOfDim(ivPos))
+              break;
+          }
 
-        operand = stablehlo::DynamicPadOp::create(
-            builder,
-            rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-            cast<RankedTensorType>(operand.getType()).clone(paddedShape),
-            operand, padVal, edgePaddingLow, edgePaddingHigh, interiorPadding);
-      } else {
-        SmallVector<int64_t> paddedShape;
-        SmallVector<int64_t> interior(
-            cast<RankedTensorType>(operand.getType()).getShape().size(), 0);
-        for (auto [sz, low, high] :
-             llvm::zip(cast<RankedTensorType>(operand.getType()).getShape(),
-                       padLow, padHigh)) {
-          paddedShape.push_back(sz + low + high);
+          auto storeIV = storeOp.getIndices()[ivPos];
+
+          if (iv == storeIV) {
+            assert(maskedUpdateBroadcastDims[i] == -1);
+            maskedUpdateBroadcastDims[i] = j;
+            break;
+          }
         }
-
-        operand = stablehlo::PadOp::create(
-            builder,
-            rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
-            cast<RankedTensorType>(operand.getType()).clone(paddedShape),
-            operand, padVal, padLow, padHigh, interior);
       }
+
+      if (llvm::any_of(maskedUpdateBroadcastDims,
+                       [](int64_t dim) { return dim == -1; })) {
+        return op->emitError(
+            "could not align masked update to the store location");
+      }
+
+      update = stablehlo::BroadcastInDimOp::create(
+          builder,
+          rewriteLocation(op->getLoc(), pc.options.strip_llvm_debuginfo),
+          updateType, maskedUpdate, maskedUpdateBroadcastDims);
     }
 
     auto newOperand = stablehlo::DynamicUpdateSliceOp::create(
