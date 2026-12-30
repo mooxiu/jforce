@@ -123,22 +123,52 @@ int64_t __botw_jit_code(void *JitCode, int64_t NumArgs, void **TgtArgs,
 
   // There is an extra pointer added in 2026 Apr. version of LLVM project and it
   // is irrelevant to our project.
-  NumArgs -= 1;
   NumHostArgs -= 1;
+
+  // Compatible with cases where arrays are used with descriptor.
+  //
+  // In the past, we only support (wehre the size is in declaration, descriptor is not needed):
+  // ```
+  // real(8), allocatable :: x(:)
+  // call run(x, n)
+  // ...
+  // subroutine run(x, n)
+  //   real(8) :: x(n)
+  // !$omp target teams distribute parallel do
+  // ```
+  //
+  // Now support where the size of x is only in descriptor:
+  // ```
+  // real(8), allocatable :: x(:)
+  // !$omp target teams distribute parallel do
+  // do i = 1, n
+  //   x(i) = 2*x(i)
+  // ```
+  llvm::SmallVector<void *> paramPtrs;
+  llvm::SmallVector<int64_t> paramSizes, paramTypes;
+  for (int64_t i = 0; i < NumHostArgs; i++) {
+    if (isTargetParamTy(ArgTypes[i])) {
+      paramPtrs.push_back(ArgPtrs[i]);
+      paramSizes.push_back(ArgSizes[i]);
+      paramTypes.push_back(ArgTypes[i]);
+    }
+  }
+  NumArgs = paramTypes.size();
 
   // -----------------------------------------------
   auto &jm = JitManager::getInstance();
   L2JitMetas *l2Cache = nullptr;
   {
     PROFILE_SCOPE("lookup", Phase::KERNEL_LOOKUP);
-    l2Cache = jm.getOrCompileKernel(JitCode, NumArgs, TgtArgs, ArgSizes,
-                                    ArgPtrs, ArgTypes);
+    l2Cache =
+        jm.getOrCompileKernel(JitCode, NumArgs, TgtArgs, paramSizes.data(),
+                              paramPtrs.data(), paramTypes.data());
   }
   assert(l2Cache);
-  jm.recordLaunch(l2Cache, NumArgs, ArgPtrs, ArgTypes);
+  jm.recordLaunch(l2Cache, NumArgs, paramPtrs.data(), paramTypes.data());
   auto newArgs =
       assembleXLAFuncArgs(l2Cache->kernelFuncTypes, l2Cache->trimmedArgs,
-                          NumHostArgs, ArgTypes, TgtArgs);
+                          NumArgs, paramTypes.data(), TgtArgs);
   auto launchArgs =
       (struct KernelArgs){.inputArgCount = unsigned(newArgs.size()),
                           .inputArgs = newArgs.data(),
