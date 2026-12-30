@@ -52,7 +52,6 @@ void createLowerToAffineIRPipeline(PassManager& pm) {
   nestedPMPhase2.addPass(createCanonicalizerPass());
 
   // To Affine IR
-  nestedPMPhase2.addPass(xla_jit::createFoldSCFIfPass());
   nestedPMPhase2.addPass(createCanonicalizerPass());
   nestedPMPhase2.addPass(xla_jit::createPolygeistMem2RegPass());
   nestedPMPhase2.addPass(createCanonicalizerPass());
