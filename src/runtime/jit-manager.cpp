@@ -1,7 +1,9 @@
 #include "jit-manager.h"
 #include "../support/profiler.h"
 #include "../support/utilities.h"
+#include "flang/ISO_Fortran_binding.h"
 #include "flang/Optimizer/Dialect/FIRDialect.h"
+#include "flang/Optimizer/Dialect/FIRType.h"
 #include "flang/Optimizer/HLFIR/HLFIRDialect.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -15,6 +17,7 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/OwningOpRef.h"
 #include "mlir/InitAllExtensions.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
@@ -387,55 +390,27 @@ mlir::func::FuncOp JitManager::lowerToStableHLO(mlir::ModuleOp moduleOp) {
 
 // A clone of source with the launch's by-value arguments annotated.
 // Return OwningOpRef instead of a raw mlir::ModuleOp to keep the onwership
-mlir::OwningOpRef<mlir::ModuleOp>
-JitManager::preprocessModuleOp(mlir::ModuleOp source, int64_t NumArgs,
-                               void **TgtArgs, void **ArgPtrs,
-                               int64_t *ArgSizes, int64_t *ArgTypes) {
-  struct jitArg {
-    void *hostPtr;
-    void *tgtPtr;
-    int64_t size;
-    bool isLiteral;
-  };
-
-  auto packJitArg = [&]() {
-    llvm::SmallVector<jitArg> args;
-    args.resize(NumArgs);
-
-    for (int i = 0; i < NumArgs; i++) {
-      args[i] = jitArg{
-          .hostPtr = ArgPtrs[i],
-          .tgtPtr = TgtArgs[i],
-          .size = ArgSizes[i],
-          .isLiteral = isLiteralTy(ArgTypes[i]),
-      };
-    };
-    return args;
-  };
-
-  auto insertJitInfo = [&](mlir::OpBuilder &builder, func::FuncOp kernelFunc,
-                           llvm::SmallVector<jitArg> args) {
-    auto ctx = builder.getContext();
-    auto attrName = builder.getStringAttr(JIT_LITERAL_VAL_ATTR_NAME);
-    for (int i = 0; i < args.size(); i++) {
-      if (args[i].isLiteral) {
-        std::uintptr_t literalAddr =
-            reinterpret_cast<std::uintptr_t>(args[i].hostPtr);
-        auto attr = IntegerAttr::get(IntegerType::get(ctx, sizeof(void *) * 8),
-                                     literalAddr);
-        kernelFunc.setArgAttr(i, attrName, attr);
-      }
-    }
-    return;
-  };
-
+mlir::OwningOpRef<mlir::ModuleOp> JitManager::annotateLaunchArgs(
+    mlir::ModuleOp source, int64_t NumArgs, void **ArgPtrs, int64_t *ArgTypes,
+    const llvm::SmallVector<ArrayBounds> &arrayBoundsVec) {
   mlir::OpBuilder builder(&this->context);
   // Use OweningOpRef so RAII can help to destroy the tree
   mlir::OwningOpRef<mlir::ModuleOp> moduleOpRef = source.clone();
   auto kernel = moduleOpRef->lookupSymbol<func::FuncOp>("kernel");
   assert(kernel && "FuncOp with name kernel should exist!");
-  auto jitArgs = packJitArg();
-  insertJitInfo(builder, kernel, jitArgs);
+  for (int64_t i = 0; i < NumArgs; i++) {
+    if (isLiteralTy(ArgTypes[i])) {
+      kernel.setArgAttr(
+          i, JIT_LITERAL_VAL_ATTR_NAME,
+          builder.getI64IntegerAttr(reinterpret_cast<int64_t>(ArgPtrs[i])));
+    }
+
+    if (!arrayBoundsVec[i].empty()) {
+      const ArrayBounds &arrayBounds = arrayBoundsVec[i];
+      kernel.setArgAttr(i, JIT_DESCRIPTOR_NAME,
+                        builder.getDenseI64ArrayAttr(arrayBounds));
+    }
+  }
   return moduleOpRef;
 }
 
@@ -561,6 +536,86 @@ void JitManager::recordLaunch(const L2JitMetas *l2Cache, int64_t NumArgs,
   }
 }
 
+// Annotate array bounds to the attribute of arguments who are descriptors.
+// After this, in lowering code, `DescriptorArgsPass` will use this info to
+// further specializing the arguments and rewrite.
+static llvm::SmallVector<ArrayBounds>
+resolveDescriptors(mlir::ModuleOp module, int64_t NumArgs, void **TgtArgs,
+                   void **ArgPtrs, int64_t *ArgSizes) {
+  auto kernel = module.lookupSymbol<func::FuncOp>("kernel");
+  assert(kernel.getNumArguments() == NumArgs &&
+         "libomptarget and the kernel disagree on the arguments");
+
+  llvm::SmallVector<ArrayBounds> arrayBounds(NumArgs);
+  for (int64_t i = 0; i < NumArgs; i++) {
+    auto arg = kernel.getArgument(i);
+    // only care about box
+    if (!fir::isBoxAddressOrValue(arg.getType())) {
+      continue;
+    }
+    //
+    // /* Descriptor header members */
+    // #define _CFI_CDESC_T_HEADER_MEMBERS \
+    //   /* These three members must appear first, \
+    //    * in exactly this order. */ \
+    //   void *base_addr; \
+    //   size_t elem_len; /* element size in bytes */ \
+    //   int version; /* == CFI_VERSION */ \
+    //   CFI_rank_t rank; /* [0 .. CFI_MAX_RANK] */ \
+    //   CFI_type_t type; \
+    //   CFI_attribute_t attribute; \
+    //   /* This encodes both the presence of the f18Addendum and the index of
+    //   the \
+    //    * allocator used to managed memory of the data hold by the descriptor.
+    //    */ \
+    //   unsigned char extra;
+    //
+    // typedef struct CFI_cdesc_t {
+    //   _CFI_CDESC_T_HEADER_MEMBERS
+    // #ifdef __cplusplus
+    //   cfi_internal::FlexibleArray<CFI_dim_t> dim;
+    // #else
+    //   CFI_dim_t dim[]; /* must appear last */
+    // #endif
+    // } CFI_cdesc_t;
+    //
+    const auto *descriptor = static_cast<const CFI_cdesc_t *>(TgtArgs[i]);
+    const auto *hostDescriptor = static_cast<const CFI_cdesc_t *>(ArgPtrs[i]);
+
+    int64_t bytes = descriptor->elem_len; // element size in bytes
+    for (int rankIdx = 0; rankIdx < descriptor->rank; rankIdx++) {
+      const CFI_dim_t &bound = descriptor->dim[rankIdx];
+      // typedef struct CFI_dim_t {
+      //   CFI_index_t lower_bound;
+      //   CFI_index_t extent; /* == -1 for assumed size */
+      //   CFI_index_t sm; /* memory stride in bytes */
+      // } CFI_dim_t;
+      if (bound.extent > 1 && bound.sm != bytes) {
+        llvm::errs() << "Argument " << i << " is not a contiguous array\n";
+        std::exit(EXIT_FAILURE);
+      }
+      arrayBounds[i].append({bound.lower_bound, bound.extent});
+      bytes *= bound.extent;
+    }
+    TgtArgs[i] = descriptor->base_addr;
+    ArgPtrs[i] = hostDescriptor->base_addr;
+    ArgSizes[i] = bytes;
+  }
+  return arrayBounds;
+}
+
+static mlir::OwningOpRef<mlir::ModuleOp> parseKernel(MLIRContext *context,
+                                                     char *JitCodeC) {
+  mlir::ParserConfig parserConfig(context);
+  mlir::OwningOpRef<mlir::ModuleOp> module =
+      mlir::parseSourceString<mlir::ModuleOp>(JitCodeC, parserConfig);
+  if (!module) {
+    llvm::errs() << "Module not extracted!\n";
+    std::exit(EXIT_FAILURE);
+  }
+  return module;
+}
+
 L2JitMetas *JitManager::getOrCompileKernel(void *JitCode, int64_t NumArgs,
                                            void **TgtArgs, int64_t *ArgSizes,
                                            void **ArgPtrs, int64_t *ArgTypes) {
@@ -580,17 +635,19 @@ L2JitMetas *JitManager::getOrCompileKernel(void *JitCode, int64_t NumArgs,
 
   auto *l1Cache = cacheManager.tryGetL1JitMetas(JitCode);
   if (l1Cache) {
-    auto l2CacheKey = cacheManager.getL2JitMetasKey(
-        NumArgs, TgtArgs, ArgSizes, JitCode, l1Cache->shapeArgInfoMap);
+    auto arrayBounds = resolveDescriptors(l1Cache->module.get(), NumArgs,
+                                          TgtArgs, ArgPtrs, ArgSizes);
+    auto l2CacheKey =
+        cacheManager.getL2JitMetasKey(NumArgs, TgtArgs, ArgSizes, JitCode,
+                                      l1Cache->shapeArgInfoMap, arrayBounds);
     auto *l2Cache = cacheManager.tryGetL2JitMetas(l2CacheKey);
     if (l2Cache) {
       // L1Cache hit, L2Cache hit
       return l2Cache;
     } else {
       // L1Cache hit, L2Cache does not hit
-      //
-      auto moduleRef = preprocessModuleOp(l1Cache->module.get(), NumArgs,
-                                          TgtArgs, ArgPtrs, ArgSizes, ArgTypes);
+      auto moduleRef = annotateLaunchArgs(l1Cache->module.get(), NumArgs,
+                                          ArgPtrs, ArgTypes, arrayBounds);
       auto kernelFunc = lowerToStableHLO(moduleRef.get());
       return createL2JitMetas(l2CacheKey, kernelFunc, l1Cache);
     }
@@ -598,21 +655,16 @@ L2JitMetas *JitManager::getOrCompileKernel(void *JitCode, int64_t NumArgs,
     // Neither L1Cache nor L2Cache hit: parse the JitCode, and save it with
     // what the first lowering tells about the arguments.
     char *JitCodeC = reinterpret_cast<char *>(JitCode);
-    mlir::ParserConfig parserConfig(&this->context);
-    mlir::OwningOpRef<mlir::ModuleOp> module =
-        mlir::parseSourceString<mlir::ModuleOp>(JitCodeC, parserConfig);
-    if (!module) {
-      llvm::errs() << "Module not extracted!\n";
-      std::exit(EXIT_FAILURE);
-    }
-
-    auto moduleRef = preprocessModuleOp(module.get(), NumArgs, TgtArgs, ArgPtrs,
-                                        ArgSizes, ArgTypes);
+    auto module = parseKernel(&this->context, JitCodeC);
+    auto arrayBounds =
+        resolveDescriptors(module.get(), NumArgs, TgtArgs, ArgPtrs, ArgSizes);
+    auto moduleRef = annotateLaunchArgs(module.get(), NumArgs, ArgPtrs,
+                                        ArgTypes, arrayBounds);
     auto kernelFunc = lowerToStableHLO(moduleRef.get());
 
     auto shapeInfoMap = getShapeArgInfoMap(kernelFunc);
-    auto l2Key = cacheManager.getL2JitMetasKey(NumArgs, TgtArgs, ArgSizes,
-                                               JitCode, shapeInfoMap);
+    auto l2Key = cacheManager.getL2JitMetasKey(
+        NumArgs, TgtArgs, ArgSizes, JitCode, shapeInfoMap, arrayBounds);
     const L1JitMetas *l1 = cacheManager.saveL1JitMetas(
         JitCode,
         L1JitMetas{.module = std::move(module),

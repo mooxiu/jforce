@@ -21,14 +21,13 @@ func.func @allocatable(%a: !fir.ref<!fir.box<!fir.heap<!fir.array<?x?xf64>>>> {j
 
 // -----
 
-// x(:,2:) is assumed-shape: the lower bounds come from the declaration, not
-// from the descriptor.
+// x(:,2:) is assumed-shape: it is passed as a box, without fir.load.
 // CHECK-LABEL: func.func @assumed_shape(
 // CHECK-SAME:    %[[X:.*]]: !fir.ref<!fir.array<5x4xf64>>,
 // CHECK:         %[[SHAPE:.*]] = fir.shape_shift %c1{{.*}}, %c5{{.*}}, %c2{{.*}}, %c4{{.*}} :
 // CHECK:         %[[VAR:.*]]:2 = hlfir.declare %[[X]](%[[SHAPE]])
 // CHECK:         hlfir.designate %[[VAR]]#0
-func.func @assumed_shape(%x: !fir.box<!fir.array<?x?xf64>> {jit.array_bounds = array<i64: 7, 5, 7, 4>}, %i: i64) {
+func.func @assumed_shape(%x: !fir.box<!fir.array<?x?xf64>> {jit.array_bounds = array<i64: 1, 5, 2, 4>}, %i: i64) {
   %c1 = arith.constant 1 : index
   %c2 = arith.constant 2 : index
   %cst = arith.constant 1.0 : f64

@@ -16,6 +16,7 @@ void createLowerToFixedShapedIRPipeline(PassManager& pm) {
   // x**2 -> x*x, StableHLO has no integer power of a float.
   math::MathExpandOpsPassOptions expandOptions;
   expandOptions.opMnemonics = {"fpowi"};
+  nestedPMPhase1.addPass(xla_jit::createDescriptorArgsPass());
   nestedPMPhase1.addPass(math::createMathExpandOpsPass(expandOptions));
   nestedPMPhase1.addPass(createCanonicalizerPass());
   nestedPMPhase1.addPass(xla_jit::createAnnotatePass());

@@ -44,6 +44,11 @@ struct L1JitMetas {
   llvm::DenseMap<uint32_t, bool> shapeArgInfoMap;
 };
 
+
+// For those passed by descriptor
+// e.g. {0, 6, -1, 5} for a(0:5, -1:3). Empty for every other argument.
+using ArrayBounds = llvm::SmallVector<int64_t>;
+
 struct L2JitMetas {
   PJRT_LoadedExecutable *exe;
   // Types of the arguments of the compiled kernel, i.e. without the trimmed
@@ -90,7 +95,8 @@ public:
   llvm::SmallVector<uint64_t, 128>
   getL2JitMetasKey(int64_t NumArgs, void **TgtArgs, int64_t *ArgSizes,
                    void *JitCode,
-                   const llvm::DenseMap<uint32_t, bool> &shapeArgInfoMap);
+                   const llvm::DenseMap<uint32_t, bool> &shapeArgInfoMap,
+                   llvm::ArrayRef<ArrayBounds> arrayBounds);
   L2JitMetas *tryGetL2JitMetas(llvm::SmallVector<uint64_t, 128> &key);
   L2JitMetas *insertL2CacheAndReturn(
       const llvm::SmallVector<uint64_t, 128> &key, L2JitMetas &&l2Cache,
@@ -200,8 +206,8 @@ private:
                                mlir::func::FuncOp kernelFunc,
                                const L1JitMetas *l1);
   mlir::OwningOpRef<mlir::ModuleOp>
-  preprocessModuleOp(mlir::ModuleOp source, int64_t NumArgs, void **TgtArgs,
-                     void **ArgPtrs, int64_t *ArgSizes, int64_t *ArgTypes);
+  annotateLaunchArgs(mlir::ModuleOp source, int64_t NumArgs, void **ArgPtrs,
+                     int64_t *ArgTypes, const llvm::SmallVector<ArrayBounds>& arrayBoundsVec);
   void destroyLoadedExecutable(PJRT_LoadedExecutable *exe);
   // Add the device mesh to the module.
   mlir::ModuleOp annotateDeviceMeshInfo(mlir::ModuleOp moduleOp);

@@ -160,6 +160,8 @@ int64_t __botw_jit_code(void *JitCode, int64_t NumArgs, void **TgtArgs,
   L2JitMetas *l2Cache = nullptr;
   {
     PROFILE_SCOPE("lookup", Phase::KERNEL_LOOKUP);
+    // If found in cache, get the cached executable and sharding plan.
+    // If not found in cache, then lowering the code and compile.
     l2Cache =
         jm.getOrCompileKernel(JitCode, NumArgs, TgtArgs, paramSizes.data(),
                               paramPtrs.data(), paramTypes.data());
