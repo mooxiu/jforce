@@ -124,6 +124,9 @@ tuneProgram(const KernelFlow &flow, MLIRContext &ctx,
             llvm::ArrayRef<MeshAxis> meshAxes, const Calibration &calibration,
             double deviceMemory);
 
+// Evaluation baseline (JFORCE_SHARDING=shardy), see sharding-tuner.cpp.
+bool isShardyMode();
+
 // Annotate the kernel with its plan: a sharding constraint on every op result,
 // and the layout of every argument on the argument and its result. Shardy/XLA
 // insert the reshards between them. Returns the argument shardings, the same
