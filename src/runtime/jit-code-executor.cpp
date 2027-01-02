@@ -100,6 +100,11 @@ __attribute__((visibility("default"))) void RetrieveData(void *hostPtr,
 
 __attribute__((visibility("default"))) void DestroyPjrtBuffer(void *cpu_ptr) {
   PROFILE_SCOPE("destroy", Phase::BUFFER_DESTROY);
+  // libomptarget also frees its buffers in exit(), when JitManager is already
+  // destroyed, or not finished if its constructor called std::exit.
+  if (!JitManager::isAlive()) {
+    return;
+  }
   JitManager::getInstance().destroyHostBoundBuffers(cpu_ptr);
 }
 

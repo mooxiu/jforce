@@ -194,6 +194,7 @@ JitManager::JitManager()
     }
     tuneFlow(flowIn, calibrationPath);
   }
+  alive = true;
 }
 
 void JitManager::tuneFlow(const std::string &flowPath,

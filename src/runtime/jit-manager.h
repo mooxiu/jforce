@@ -12,6 +12,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -177,6 +178,8 @@ public:
 
 class JitManager {
 private:
+  // True from the end of the constructor to the start of the destructor.
+  static inline std::atomic<bool> alive = false;
   mlir::MLIRContext context;
   const PJRT_Api *pjrtApi;
   PJRT_Client *pjrtClient;
@@ -230,6 +233,8 @@ public:
   JitManager &operator=(const JitManager &) = delete;
   // Return the singleton instance reference of `JitManager`.
   static JitManager &getInstance();
+  ~JitManager() { alive = false; }
+  static bool isAlive() { return alive; }
   static std::string getErrMsg(const PJRT_Api *api, PJRT_Error *err);
 
   L2JitMetas *getOrCompileKernel(void *JitCode, int64_t NumArgs, void **TgtArgs,
