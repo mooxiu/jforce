@@ -19,6 +19,10 @@ def AnnotatePass : Pass<"jforce-annotate", "::mlir::func::FuncOp"> {
   let summary = "Mark the arguments that determine array shapes";
 }
 
+def DescriptorArgsPass: Pass<"jforce-descriptor-args", "::mlir::func::FuncOp"> {
+  let summary = "Parse descriptor info and rewrite with static shape info";
+}
+
 def PropagateConstantsPass
     : Pass<"jforce-propagate-constants", "::mlir::func::FuncOp"> {
   let summary = "Replace loads of shape arguments with their literal values";

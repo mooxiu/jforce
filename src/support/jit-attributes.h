@@ -8,6 +8,8 @@
 /// The specific value read from the literal pointer passed by OpenMP runtime.
 #define JIT_LITERAL_VAL_ATTR_NAME "jit.literal_val"
 
+#define JIT_DESCRIPTOR_NAME "jit.array_bounds"
+
 #define JIT_SHAPE_ARG_ATTR_NAME "jit.shape_arg"
 
 /// A by-value argument the kernel never reads: its only use is returning it as

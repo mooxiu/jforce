@@ -1,0 +1,1838 @@
+--- a/PdV_kernel.f90
++++ b/PdV_kernel.f90
+@@ -63,19 +63,12 @@
+   REAL(KIND=8)  :: recip_volume,energy_change,min_cell_volume
+   REAL(KIND=8)  :: right_flux,left_flux,top_flux,bottom_flux,total_flux
+ 
+-!$OMP TARGET &
+-!$OMP map(to: density0,energy0,pressure,viscosity,volume,xarea,xvel0,yarea,yvel0) &
+-!$OMP map(to: xvel1,yvel1) &
+-!$OMP map(tofrom: density1,energy1) &
+-!$OMP map(tofrom: volume_change) &
+-!$OMP map(to: predict)
+ 
+-!$omp PARALLEL
+ 
+   IF(predict)THEN
+ 
+-!$OMP DO PRIVATE(right_flux,left_flux,top_flux,bottom_flux,total_flux,min_cell_volume, &
+-!$OMP            energy_change,recip_volume)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(right_flux,left_flux,top_flux,bottom_flux,total_flux,min_cell_volume, energy_change,recip_volume)
+     DO k=y_min,y_max
+       DO j=x_min,x_max
+ 
+@@ -105,12 +98,12 @@
+ 
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+   ELSE
+ 
+-!$OMP DO PRIVATE(right_flux,left_flux,top_flux,bottom_flux,total_flux,min_cell_volume, &
+-!$OMP            energy_change,recip_volume)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(right_flux,left_flux,top_flux,bottom_flux,total_flux,min_cell_volume, energy_change,recip_volume)
+     DO k=y_min,y_max
+       DO j=x_min,x_max
+ 
+@@ -140,12 +133,10 @@
+ 
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+   ENDIF
+ 
+-!$omp END PARALLEL
+-!$OMP END TARGET
+ 
+ END SUBROUTINE PdV_kernel
+ 
+--- a/accelerate_kernel.f90
++++ b/accelerate_kernel.f90
+@@ -54,11 +54,9 @@
+   INTEGER               :: j,k
+   REAL(KIND=8)          :: nodal_mass
+ 
+-!$OMP TARGET map(to: density0,volume,pressure,viscosity,xarea,yarea,xvel0,yvel0) &
+-!$OMP        map(from: xvel1,yvel1,stepbymass)
+-!$OMP PARALLEL
+ 
+-!$OMP DO PRIVATE(nodal_mass)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(nodal_mass)
+   DO k=y_min,y_max+1
+     DO j=x_min,x_max+1
+ 
+@@ -72,9 +70,9 @@
+ 
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max+1
+     DO j=x_min,x_max+1
+ 
+@@ -82,9 +80,9 @@
+                                             +xarea(j  ,k-1)*(pressure(j  ,k-1)-pressure(j-1,k-1)))
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max+1
+     DO j=x_min,x_max+1
+ 
+@@ -93,9 +91,9 @@
+ 
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max+1
+     DO j=x_min,x_max+1
+ 
+@@ -104,9 +102,9 @@
+ 
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max+1
+     DO j=x_min,x_max+1
+ 
+@@ -115,10 +113,8 @@
+ 
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP END PARALLEL
+-!$OMP END TARGET
+ 
+ END SUBROUTINE accelerate_kernel
+ 
+--- a/advec_cell_kernel.f90
++++ b/advec_cell_kernel.f90
+@@ -79,36 +79,32 @@
+   REAL(KIND=8) :: diffuw,diffdw,limiter
+   REAL(KIND=8), PARAMETER :: one_by_six=1.0_8/6.0_8
+ 
+-!$OMP TARGET map(tofrom: density1,energy1) &
+-!$OMP        map(tofrom: vol_flux_x,vol_flux_y,volume,mass_flux_x,mass_flux_y,vertexdx,vertexdy) &
+-!$OMP        map(tofrom: pre_vol,post_vol,post_ener,pre_mass,post_mass,advec_vol,ener_flux)
+ 
+-!$OMP PARALLEL
+ 
+   IF(dir.EQ.g_xdir) THEN
+ 
+     IF(sweep_number.EQ.1)THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-2,y_max+2
+         DO j=x_min-2,x_max+2
+           pre_vol(j,k)=volume(j,k)+(vol_flux_x(j+1,k  )-vol_flux_x(j,k)+vol_flux_y(j  ,k+1)-vol_flux_y(j,k))
+           post_vol(j,k)=pre_vol(j,k)-(vol_flux_x(j+1,k  )-vol_flux_x(j,k))
+         ENDDO
+       ENDDO 
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ELSE
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-2,y_max+2
+         DO j=x_min-2,x_max+2
+           pre_vol(j,k)=volume(j,k)+vol_flux_x(j+1,k)-vol_flux_x(j,k)
+           post_vol(j,k)=volume(j,k)
+         ENDDO
+       ENDDO 
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+ 
+-!$OMP DO PRIVATE(upwind,donor,downwind,dif,sigmat,sigma3,sigma4,sigmav,sigma,sigmam, &
+-!$OMP            diffuw,diffdw,limiter)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(upwind,donor,downwind,dif,sigmat,sigma3,sigma4,sigmav,sigma,sigmam, diffuw,diffdw,limiter)
+     DO k=y_min,y_max
+       DO j=x_min,x_max+2
+ 
+@@ -155,9 +151,9 @@
+ 
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+       DO j=x_min,x_max
+         pre_mass(j,k)=density1(j,k)*pre_vol(j,k)
+@@ -168,32 +164,32 @@
+         energy1(j,k)=post_ener(j,k)
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+   ELSEIF(dir.EQ.g_ydir) THEN
+ 
+     IF(sweep_number.EQ.1)THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-2,y_max+2
+         DO j=x_min-2,x_max+2
+           pre_vol(j,k)=volume(j,k)+(vol_flux_y(j  ,k+1)-vol_flux_y(j,k)+vol_flux_x(j+1,k  )-vol_flux_x(j,k))
+           post_vol(j,k)=pre_vol(j,k)-(vol_flux_y(j  ,k+1)-vol_flux_y(j,k))
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ELSE
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-2,y_max+2
+         DO j=x_min-2,x_max+2
+           pre_vol(j,k)=volume(j,k)+vol_flux_y(j  ,k+1)-vol_flux_y(j,k)
+           post_vol(j,k)=volume(j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+ 
+-!$OMP DO PRIVATE(upwind,donor,downwind,dif,sigmat,sigma3,sigma4,sigmav,sigma,sigmam, &
+-!$OMP            diffuw,diffdw,limiter)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(upwind,donor,downwind,dif,sigmat,sigma3,sigma4,sigmav,sigma,sigmam, diffuw,diffdw,limiter)
+     DO k=y_min,y_max+2
+       DO j=x_min,x_max
+ 
+@@ -239,9 +235,9 @@
+ 
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max
+       DO j=x_min,x_max
+         pre_mass(j,k)=density1(j,k)*pre_vol(j,k)
+@@ -252,12 +248,10 @@
+         energy1(j,k)=post_ener(j,k)
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+   ENDIF
+ 
+-!$OMP END PARALLEL
+-!$OMP END TARGET
+ 
+ END SUBROUTINE advec_cell_kernel
+ 
+--- a/advec_mom_kernel.f90
++++ b/advec_mom_kernel.f90
+@@ -79,65 +79,129 @@
+   REAL(KIND=8) :: sigma2,wind2
+   REAL(KIND=8) :: vdiffuw,vdiffdw,auw,adw,limiter
+   REAL(KIND=8) :: vdiffuw2,vdiffdw2,auw2,limiter2
+-  REAL(KIND=8), POINTER, DIMENSION(:,:) :: vel1
+ 
+   ! Choose the correct velocity, ideally, remove this pointer
+   !  if it affects performance.
+   ! Leave this one in as a test of performance
+   IF(which_vel.EQ.1)THEN
+-    vel1=>xvel1
++    CALL advec_mom_work(x_min, x_max, y_min, y_max, xvel1, yvel1, &
++         mass_flux_x, vol_flux_x, mass_flux_y, vol_flux_y, volume, density1, &
++         node_flux, node_mass_post, node_mass_pre, advec_vel, mom_flux, pre_vol, &
++         post_vol, celldx, celldy, which_vel, sweep_number, direction, &
++         vector, xvel1)
+   ELSE
+-    vel1=>yvel1
++    CALL advec_mom_work(x_min, x_max, y_min, y_max, xvel1, yvel1, &
++         mass_flux_x, vol_flux_x, mass_flux_y, vol_flux_y, volume, density1, &
++         node_flux, node_mass_post, node_mass_pre, advec_vel, mom_flux, pre_vol, &
++         post_vol, celldx, celldy, which_vel, sweep_number, direction, &
++         vector, yvel1)
+   ENDIF
+ 
++END SUBROUTINE advec_mom_kernel
++
++SUBROUTINE advec_mom_work(x_min,x_max,y_min,y_max,   &
++                            xvel1,             &
++                            yvel1,             &
++                            mass_flux_x,       &
++                            vol_flux_x,        &
++                            mass_flux_y,       &
++                            vol_flux_y,        &
++                            volume,            &
++                            density1,          &
++                            node_flux,         &
++                            node_mass_post,    &
++                            node_mass_pre,     &
++                            advec_vel,         &
++                            mom_flux,          &
++                            pre_vol,           &
++                            post_vol,          &
++                            celldx,            &
++                            celldy,            &
++                            which_vel,         &
++                            sweep_number,      &
++                            direction,         &
++                            vector, vel1)
++
++  IMPLICIT NONE
++  
++  INTEGER :: x_min,x_max,y_min,y_max
++  INTEGER :: which_vel,sweep_number,direction
++  LOGICAL :: vector
++
++  REAL(KIND=8), TARGET,DIMENSION(x_min-2:x_max+3,y_min-2:y_max+3) :: xvel1,yvel1
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+3,y_min-2:y_max+2) :: mass_flux_x
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+3,y_min-2:y_max+2) :: vol_flux_x
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+2,y_min-2:y_max+3) :: mass_flux_y
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+2,y_min-2:y_max+3) :: vol_flux_y
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+2,y_min-2:y_max+2) :: volume
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+2,y_min-2:y_max+2) :: density1
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+3,y_min-2:y_max+3) :: node_flux
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+3,y_min-2:y_max+3) :: node_mass_post
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+3,y_min-2:y_max+3) :: node_mass_pre
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+3,y_min-2:y_max+3) :: advec_vel
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+3,y_min-2:y_max+3) :: mom_flux
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+3,y_min-2:y_max+3) :: pre_vol
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+3,y_min-2:y_max+3) :: post_vol
++
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+2) :: celldx
++  REAL(KIND=8), DIMENSION(y_min-2:y_max+2) :: celldy
++ 
++  INTEGER :: j,k,mom_sweep
++  INTEGER :: upwind,donor,downwind,dif
++  REAL(KIND=8) :: sigma,wind,width
++  REAL(KIND=8) :: sigma2,wind2
++  REAL(KIND=8) :: vdiffuw,vdiffdw,auw,adw,limiter
++  REAL(KIND=8) :: vdiffuw2,vdiffdw2,auw2,limiter2
++  REAL(KIND=8), DIMENSION(x_min-2:x_max+3,y_min-2:y_max+3) :: vel1
++
++  ! Choose the correct velocity, ideally, remove this pointer
++  !  if it affects performance.
++  ! Leave this one in as a test of performance
++
+   mom_sweep=direction+2*(sweep_number-1)
+ 
+-!$OMP TARGET map(tofrom: vel1) &
+-!$OMP map(tofrom: volume,mass_flux_x,mass_flux_y,vol_flux_x,vol_flux_y,density1,celldx,celldy) &
+-!$OMP map(tofrom: mom_flux,advec_vel,node_flux,node_mass_post,node_mass_pre,post_vol,pre_vol)
+ 
+-!$OMP PARALLEL
+ 
+   IF(mom_sweep.EQ.1)THEN ! x 1
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min-2,y_max+2
+       DO j=x_min-2,x_max+2
+         post_vol(j,k)= volume(j,k)+vol_flux_y(j  ,k+1)-vol_flux_y(j,k)
+         pre_vol(j,k)=post_vol(j,k)+vol_flux_x(j+1,k  )-vol_flux_x(j,k)
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ELSEIF(mom_sweep.EQ.2)THEN ! y 1
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min-2,y_max+2
+       DO j=x_min-2,x_max+2
+         post_vol(j,k)= volume(j,k)+vol_flux_x(j+1,k  )-vol_flux_x(j,k)
+         pre_vol(j,k)=post_vol(j,k)+vol_flux_y(j  ,k+1)-vol_flux_y(j,k)
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ELSEIF(mom_sweep.EQ.3)THEN ! x 2
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min-2,y_max+2
+       DO j=x_min-2,x_max+2
+         post_vol(j,k)=volume(j,k)
+         pre_vol(j,k)=post_vol(j,k)+vol_flux_y(j  ,k+1)-vol_flux_y(j,k)
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ELSEIF(mom_sweep.EQ.4)THEN ! y 2
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min-2,y_max+2
+       DO j=x_min-2,x_max+2
+         post_vol(j,k)=volume(j,k)
+         pre_vol(j,k)=post_vol(j,k)+vol_flux_x(j+1,k  )-vol_flux_x(j,k)
+        ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+ 
+   IF(direction.EQ.1)THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max+1
+       DO j=x_min-2,x_max+2
+         ! Find staggered mesh mass fluxes, nodal masses and volumes.
+@@ -145,8 +209,8 @@
+                         +mass_flux_x(j+1,k-1)+mass_flux_x(j+1,k)) ! Mass Flux
+       ENDDO
+     ENDDO
+-!$OMP END DO
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max+1
+       DO j=x_min-1,x_max+2
+         ! Staggered cell mass post advection
+@@ -156,19 +220,19 @@
+                                    +density1(j-1,k  )*post_vol(j-1,k  ))
+       ENDDO
+     ENDDO
+-!$OMP END DO
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max+1
+       DO j=x_min-1,x_max+2
+         ! Stagered cell mass pre advection
+         node_mass_pre(j,k)=node_mass_post(j,k)-node_flux(j-1,k)+node_flux(j,k)
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+     IF(vector) THEN
+-!$OMP DO PRIVATE(sigma,width,limiter,vdiffuw,vdiffdw,auw,adw,wind &
+-!$OMP           ,sigma2,limiter2,vdiffuw2,vdiffdw2,auw2,wind2)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(sigma,width,limiter,vdiffuw,vdiffdw,auw,adw,wind ,sigma2,limiter2,vdiffuw2,vdiffdw2,auw2,wind2)
+       DO k=y_min,y_max+1
+         DO j=x_min-1,x_max+1
+           sigma=ABS(node_flux(j,k))/(node_mass_pre(j+1,k))
+@@ -197,9 +261,10 @@
+           mom_flux(j,k)=advec_vel(j,k)*node_flux(j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ELSE
+-!$OMP DO PRIVATE(upwind,downwind,donor,dif,sigma,width,limiter,vdiffuw,vdiffdw,auw,adw,wind)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(upwind,downwind,donor,dif,sigma,width,limiter,vdiffuw,vdiffdw,auw,adw,wind)
+       DO k=y_min,y_max+1
+         DO j=x_min-1,x_max+1
+           IF(node_flux(j,k).LT.0.0)THEN
+@@ -229,17 +294,17 @@
+           mom_flux(j,k)=advec_vel(j,k)*node_flux(j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max+1
+       DO j=x_min,x_max+1
+         vel1 (j,k)=(vel1 (j,k)*node_mass_pre(j,k)+mom_flux(j-1,k)-mom_flux(j,k))/node_mass_post(j,k)
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ELSEIF(direction.EQ.2)THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min-2,y_max+2
+       DO j=x_min,x_max+1
+         ! Find staggered mesh mass fluxes and nodal masses and volumes.
+@@ -247,8 +312,8 @@
+                               +mass_flux_y(j-1,k+1)+mass_flux_y(j  ,k+1))
+       ENDDO
+     ENDDO
+-!$OMP END DO
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min-1,y_max+2
+       DO j=x_min,x_max+1
+         node_mass_post(j,k)=0.25_8*(density1(j  ,k-1)*post_vol(j  ,k-1)                     &
+@@ -257,17 +322,17 @@
+                                    +density1(j-1,k  )*post_vol(j-1,k  ))
+       ENDDO
+     ENDDO
+-!$OMP END DO
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min-1,y_max+2
+       DO j=x_min,x_max+1
+         node_mass_pre(j,k)=node_mass_post(j,k)-node_flux(j,k-1)+node_flux(j,k)
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     IF(vector) THEN
+-!$OMP DO PRIVATE(sigma,width,limiter,vdiffuw,vdiffdw,auw,adw,wind &
+-!$OMP           ,sigma2,limiter2,vdiffuw2,vdiffdw2,auw2,wind2)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(sigma,width,limiter,vdiffuw,vdiffdw,auw,adw,wind ,sigma2,limiter2,vdiffuw2,vdiffdw2,auw2,wind2)
+       DO k=y_min-1,y_max+1
+         DO j=x_min,x_max+1
+           sigma=ABS(node_flux(j,k))/(node_mass_pre(j,k+1))
+@@ -296,9 +361,10 @@
+           mom_flux(j,k)=advec_vel(j,k)*node_flux(j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ELSE
+-!$OMP DO PRIVATE(upwind,donor,downwind,dif,sigma,width,limiter,vdiffuw,vdiffdw,auw,adw,wind)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(upwind,donor,downwind,dif,sigma,width,limiter,vdiffuw,vdiffdw,auw,adw,wind)
+       DO k=y_min-1,y_max+1
+         DO j=x_min,x_max+1
+           IF(node_flux(j,k).LT.0.0)THEN
+@@ -329,20 +395,18 @@
+           mom_flux(j,k)=advec_vel(j,k)*node_flux(j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+     DO k=y_min,y_max+1
+       DO j=x_min,x_max+1
+         vel1 (j,k)=(vel1(j,k)*node_mass_pre(j,k)+mom_flux(j,k-1)-mom_flux(j,k))/node_mass_post(j,k)
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+   ENDIF
+ 
+-!$OMP END PARALLEL
+-!$OMP END TARGET
+ 
+-END SUBROUTINE advec_mom_kernel
++END SUBROUTINE advec_mom_work
+ 
+ END MODULE advec_mom_kernel_mod
+--- a/calc_dt_kernel.f90
++++ b/calc_dt_kernel.f90
+@@ -86,13 +86,10 @@
+   dt_min_val = g_big
+   jk_control=1.1
+ 
+-!$OMP TARGET map(to: xarea,yarea,cellx,celly,celldx,celldy,volume) &
+-!$OMP  map(to: density0,energy0,pressure,viscosity,soundspeed,xvel0,yvel0) &
+-!$OMP  map(from: dt_min) map(to: g_small,g_big)
+ 
+-!$OMP PARALLEL
+ 
+-!$OMP DO PRIVATE(dsx,dsy,cc,dv1,dv2,div,dtct,dtut,dtvt,dtdivt)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(dsx,dsy,cc,dv1,dv2,div,dtct,dtut,dtvt,dtdivt)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+ 
+@@ -133,19 +130,18 @@
+ 
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO REDUCTION(MIN : dt_min_val)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   REDUCTION(MIN : dt_min_val)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+       IF(dt_min(j,k).LT.dt_min_val) dt_min_val=dt_min(j,k)
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP END PARALLEL
+ 
+-!$OMP END TARGET
+ 
+   ! Extract the mimimum timestep information
+   dtl_control=10.01*(jk_control-INT(jk_control))
+--- a/field_summary_kernel.f90
++++ b/field_summary_kernel.f90
+@@ -51,16 +51,16 @@
+   ke=0.0
+   press=0.0
+ 
+-!$OMP TARGET map(to: volume,density0,energy0,pressure,xvel0,yvel0)
+ 
+-!$OMP PARALLEL
+-!$OMP DO PRIVATE(vsqrd,cell_vol,cell_mass) REDUCTION(+ : vol,mass,press,ie,ke)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(vsqrd,cell_vol,cell_mass) &
++!$OMP   REDUCTION(+ : vol,mass,press,ie,ke)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+       vsqrd=0.0
+-      DO kv=k,k+1
+-        DO jv=j,j+1
+-          vsqrd=vsqrd+0.25*(xvel0(jv,kv)**2+yvel0(jv,kv)**2)
++      DO kv=0,1
++        DO jv=0,1
++          vsqrd=vsqrd+0.25*(xvel0(j+jv,k+kv)*xvel0(j+jv,k+kv)+yvel0(j+jv,k+kv)*yvel0(j+jv,k+kv))
+         ENDDO
+       ENDDO
+       cell_vol=volume(j,k)
+@@ -72,10 +72,8 @@
+       press=press+cell_vol*pressure(j,k)
+     ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP END TARGET
+ 
+ END SUBROUTINE field_summary_kernel
+ 
+--- a/flux_calc_kernel.f90
++++ b/flux_calc_kernel.f90
+@@ -46,33 +46,27 @@
+ 
+   INTEGER :: j,k
+ 
+-!$OMP TARGET &
+-!$OMP   map (to: xvel0, yvel0,xvel1,yvel1,xarea,yarea) &
+-!$OMP   MAP (tofrom: vol_flux_x,vol_flux_y)
+ 
+-!$OMP PARALLEL
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max
+     DO j=x_min,x_max+1 
+       vol_flux_x(j,k)=0.25_8*dt*xarea(j,k)                  &
+                      *(xvel0(j,k)+xvel0(j,k+1)+xvel1(j,k)+xvel1(j,k+1))
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max+1
+     DO j=x_min,x_max
+       vol_flux_y(j,k)=0.25_8*dt*yarea(j,k)                  &
+                      *(yvel0(j,k)+yvel0(j+1,k)+yvel1(j,k)+yvel1(j+1,k))
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP END PARALLEL
+ 
+-!$OMP END TARGET
+ 
+ END SUBROUTINE flux_calc_kernel
+ 
+--- a/generate_chunk_kernel.f90
++++ b/generate_chunk_kernel.f90
+@@ -83,40 +83,35 @@
+ 
+   ! State 1 is always the background state
+ 
+-!$OMP TARGET map(vertexx,vertexy,vertexdy,cellx,celly,density0,energy0) &
+-!$OMP map(xvel0,yvel0,state_density,state_energy,state_xvel,state_yvel) &
+-!$OMP map(state_xmin,state_xmax,state_ymin,state_ymax,state_radius,state_geometry) &
+-!$OMP map(to: g_rect,g_circ,g_point)
+ 
+-!$OMP PARALLEL SHARED(x_cent,y_cent)
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-2,y_max+2
+     DO j=x_min-2,x_max+2
+       energy0(j,k)=state_energy(1)
+     ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-2,y_max+2
+     DO j=x_min-2,x_max+2
+       density0(j,k)=state_density(1)
+     ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-2,y_max+2
+     DO j=x_min-2,x_max+2
+       xvel0(j,k)=state_xvel(1)
+     ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min-2,y_max+2
+     DO j=x_min-2,x_max+2
+       yvel0(j,k)=state_yvel(1)
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+   DO state=2,number_of_states
+ 
+@@ -124,7 +119,8 @@
+     x_cent=state_xmin(state)
+     y_cent=state_ymin(state)
+ 
+-!$OMP DO PRIVATE(radius,jt,kt)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(radius,jt,kt)
+     DO k=y_min-2,y_max+2
+       DO j=x_min-2,x_max+2
+         IF(state_geometry(state).EQ.g_rect ) THEN
+@@ -132,10 +128,10 @@
+             IF(vertexy(k+1).GE.state_ymin(state).AND.vertexy(k).LT.state_ymax(state)) THEN
+               energy0(j,k)=state_energy(state)
+               density0(j,k)=state_density(state)
+-              DO kt=k,k+1
+-                DO jt=j,j+1
+-                  xvel0(jt,kt)=state_xvel(state)
+-                  yvel0(jt,kt)=state_yvel(state)
++              DO kt=0,1
++                DO jt=0,1
++                  xvel0(j+jt,k+kt)=state_xvel(state)
++                  yvel0(j+jt,k+kt)=state_yvel(state)
+                 ENDDO
+               ENDDO
+             ENDIF
+@@ -145,10 +141,10 @@
+           IF(radius.LE.state_radius(state))THEN
+             energy0(j,k)=state_energy(state)
+             density0(j,k)=state_density(state)
+-            DO kt=k,k+1
+-              DO jt=j,j+1
+-                xvel0(jt,kt)=state_xvel(state)
+-                yvel0(jt,kt)=state_yvel(state)
++            DO kt=0,1
++              DO jt=0,1
++                xvel0(j+jt,k+kt)=state_xvel(state)
++                yvel0(j+jt,k+kt)=state_yvel(state)
+               ENDDO
+             ENDDO
+           ENDIF
+@@ -156,23 +152,21 @@
+           IF(vertexx(j).EQ.x_cent .AND. vertexy(k).EQ.y_cent) THEN
+             energy0(j,k)=state_energy(state)
+             density0(j,k)=state_density(state)
+-            DO kt=k,k+1
+-              DO jt=j,j+1
+-                xvel0(jt,kt)=state_xvel(state)
+-                yvel0(jt,kt)=state_yvel(state)
++            DO kt=0,1
++              DO jt=0,1
++                xvel0(j+jt,k+kt)=state_xvel(state)
++                yvel0(j+jt,k+kt)=state_yvel(state)
+               ENDDO
+             ENDDO
+           ENDIF
+         ENDIF
+       ENDDO
+     ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+   ENDDO
+ 
+-!$OMP END PARALLEL
+ 
+-!$OMP END TARGET
+ 
+ END SUBROUTINE generate_chunk_kernel
+ 
+--- a/ideal_gas_kernel.f90
++++ b/ideal_gas_kernel.f90
+@@ -42,11 +42,9 @@
+ 
+   REAL(KIND=8) :: sound_speed_squared,v,pressurebyenergy,pressurebyvolume
+ 
+-!$OMP TARGET map(from: pressure,soundspeed) &
+-!$OMP  map(to: density,energy)
+ 
+-!$OMP PARALLEL
+-!$OMP DO PRIVATE(v,pressurebyenergy,pressurebyvolume,sound_speed_squared)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(v,pressurebyenergy,pressurebyvolume,sound_speed_squared)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+       v=1.0_8/density(j,k)
+@@ -57,10 +55,8 @@
+       soundspeed(j,k)=SQRT(sound_speed_squared)
+     ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP END TARGET
+ 
+ END SUBROUTINE ideal_gas_kernel
+ 
+--- a/initialise_chunk_kernel.f90
++++ b/initialise_chunk_kernel.f90
+@@ -55,83 +55,82 @@
+ 
+   INTEGER      :: j,k
+ 
+-!$OMP TARGET map(from:vertexx,vertexdx,vertexy,vertexdy,cellx,celldx,celly,celldy,volume,xarea,yarea)
+ 
+-!$OMP PARALLEL
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO j=x_min-2,x_max+3
+      vertexx(j)=xmin+dx*float(j-x_min)
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO j=x_min-2,x_max+3
+     vertexdx(j)=dx
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO k=y_min-2,y_max+3
+      vertexy(k)=ymin+dy*float(k-y_min)
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO k=y_min-2,y_max+3
+     vertexdy(k)=dy
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO j=x_min-2,x_max+2
+      cellx(j)=0.5*(vertexx(j)+vertexx(j+1))
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO j=x_min-2,x_max+2
+      celldx(j)=dx
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO k=y_min-2,y_max+2
+      celly(k)=0.5*(vertexy(k)+vertexy(k+1))
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO
+   DO k=y_min-2,y_max+2
+      celldy(k)=dy
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO PRIVATE(j)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(j)
+   DO k=y_min-2,y_max+2
+     DO j=x_min-2,x_max+2
+         volume(j,k)=dx*dy
+      ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO PRIVATE(j)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(j)
+   DO k=y_min-2,y_max+2
+     DO j=x_min-2,x_max+2
+         xarea(j,k)=celldy(k)
+      ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO PRIVATE(j)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(j)
+   DO k=y_min-2,y_max+2
+     DO j=x_min-2,x_max+2
+         yarea(j,k)=celldx(j)
+      ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP END TARGET
+ 
+ END SUBROUTINE initialise_chunk_kernel
+ 
+--- a/pack_kernel.f90
++++ b/pack_kernel.f90
+@@ -43,7 +43,6 @@
+ 
+ !!$OMP PARALLEL
+   IF(chunk_left.NE.external_face) THEN
+-!$OMP TARGET map(left_snd_buffer,field)
+ !!$OMP PARALLEL DO PRIVATE(index)
+     DO k=y_min-depth,y_max+y_inc+depth
+       DO j=1,depth
+@@ -52,11 +51,9 @@
+       ENDDO
+     ENDDO
+ !!$OMP END PARALLEL DO
+-!$OMP END TARGET
+ !$OMP TARGET UPDATE from(left_snd_buffer(1:size))
+   ENDIF
+   IF(chunk_right.NE.external_face) THEN
+-!$OMP TARGET map(right_snd_buffer,field)
+ !!$OMP PARALLEL DO PRIVATE(index)
+     DO k=y_min-depth,y_max+y_inc+depth
+       DO j=1,depth
+@@ -65,7 +62,6 @@
+       ENDDO
+     ENDDO
+ !!$OMP END PARALLEL DO
+-!$OMP END TARGET
+ !$OMP TARGET UPDATE from(right_snd_buffer(1:size))
+   ENDIF
+ !!$OMP END PARALLEL
+@@ -94,7 +90,6 @@
+ !!$OMP PARALLEL
+   IF(chunk_left.NE.external_face) THEN
+ !$OMP TARGET UPDATE to(left_rcv_buffer(1:size))
+-!$OMP TARGET map(left_rcv_buffer,field)
+ !!$OMP PARALLEL DO PRIVATE(index)
+     DO k=y_min-depth,y_max+y_inc+depth
+       DO j=1,depth
+@@ -103,11 +98,9 @@
+       ENDDO
+     ENDDO
+ !!$OMP END PARALLEL DO
+-!$OMP END TARGET
+   ENDIF
+   IF(chunk_right.NE.external_face) THEN
+ !$OMP TARGET UPDATE to(right_rcv_buffer(1:size))
+-!$OMP TARGET map(right_rcv_buffer,field)
+ !!$OMP PARALLEL DO PRIVATE(index)
+     DO k=y_min-depth,y_max+y_inc+depth
+       DO j=1,depth
+@@ -116,7 +109,6 @@
+       ENDDO
+     ENDDO
+ !!$OMP END PARALLEL DO
+-!$OMP END TARGET
+   ENDIF
+ !!$OMP END PARALLEL
+ 
+@@ -142,7 +134,6 @@
+ 
+ !!$OMP PARALLEL
+   IF(chunk_bottom.NE.external_face) THEN
+-!$OMP TARGET map(field,bottom_snd_buffer)
+     DO k=1,depth
+ !!$OMP PARALLEL DO PRIVATE(index)
+       DO j=x_min-depth,x_max+x_inc+depth
+@@ -151,11 +142,9 @@
+       ENDDO
+ !!$OMP END PARALLEL DO
+     ENDDO
+-!$OMP END TARGET
+ !$OMP TARGET UPDATE from(bottom_snd_buffer(1:size))
+   ENDIF
+   IF(chunk_top.NE.external_face) THEN
+-!$OMP TARGET map(field,top_snd_buffer)
+     DO k=1,depth
+ !!$OMP PARALLEL DO PRIVATE(index)
+       DO j=x_min-depth,x_max+x_inc+depth
+@@ -164,7 +153,6 @@
+       ENDDO
+ !!$OMP END PARALLEL DO
+     ENDDO
+-!$OMP END TARGET
+ !$OMP TARGET UPDATE from(depth,top_snd_buffer(1:size))
+   ENDIF
+ !!$OMP END PARALLEL
+@@ -192,7 +180,6 @@
+ !!$OMP PARALLEL
+   IF(chunk_bottom.NE.external_face) THEN
+ !$OMP TARGET UPDATE to(bottom_rcv_buffer(1:size))
+-!$OMP TARGET map(field,bottom_rcv_buffer)
+     DO k=1,depth
+ !!$OMP PARALLEL DO PRIVATE(index)
+       DO j=x_min-depth,x_max+x_inc+depth
+@@ -201,11 +188,9 @@
+       ENDDO
+ !!$OMP END PARALLEL DO
+     ENDDO
+-!$OMP END TARGET
+   ENDIF
+   IF(chunk_top.NE.external_face) THEN
+ !$OMP TARGET UPDATE to(depth,top_rcv_buffer(1:size))
+-!$OMP TARGET map(field,top_rcv_buffer)
+     DO k=1,depth
+ !!$OMP PARALLEL DO PRIVATE(index)
+       DO j=x_min-depth,x_max+x_inc+depth
+@@ -214,7 +199,6 @@
+       ENDDO
+ !!$OMP END PARALLEL DO
+     ENDDO
+-!$OMP END TARGET
+   ENDIF
+ !!$OMP END PARALLEL
+ 
+--- a/reset_field_kernel.f90
++++ b/reset_field_kernel.f90
+@@ -44,42 +44,37 @@
+ 
+   INTEGER :: j,k
+ 
+-!$OMP TARGET map(to: density1,energy1,xvel1,yvel1) &
+-!$OMP   map(from: density0,energy0,xvel0,yvel0)
+-!$OMP PARALLEL
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max
+      DO j=x_min,x_max
+         density0(j,k)=density1(j,k)
+      ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max
+      DO j=x_min,x_max
+         energy0(j,k)=energy1(j,k)
+      ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max+1
+      DO j=x_min,x_max+1
+         xvel0(j,k)=xvel1(j,k)
+      ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max+1
+      DO j=x_min,x_max+1
+         yvel0(j,k)=yvel1(j,k)
+      ENDDO
+   ENDDO
+-!$OMP END DO
+-!$OMP END PARALLEL
+-!$OMP END TARGET
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+ END SUBROUTINE reset_field_kernel
+ 
+--- a/revert_kernel.f90
++++ b/revert_kernel.f90
+@@ -38,29 +38,25 @@
+ 
+   INTEGER :: j,k
+ 
+-!$OMP TARGET map(to: density0,energy0) map(from: density1,energy1)
+ 
+-!$OMP PARALLEL
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+       density1(j,k)=density0(j,k)
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+       energy1(j,k)=energy0(j,k)
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP END PARALLEL
+ 
+-!$OMP END TARGET
+ 
+ END SUBROUTINE revert_kernel
+ 
+--- a/update_halo_kernel.f90
++++ b/update_halo_kernel.f90
+@@ -88,14 +88,9 @@
+ 
+   INTEGER :: j,k
+ 
+-!$OMP TARGET map(density0,energy0,pressure,viscosity,soundspeed) &
+-!$OMP  map(density1,energy1,xvel0,yvel0,xvel1,yvel1) &
+-!$OMP  map(vol_flux_x,mass_flux_x,vol_flux_y,mass_flux_y) &
+-!$OMP  map(to: chunk_neighbours,depth,fields)
+ 
+ !!$OMP  map(to: CHUNK_LEFT,CHUNK_RIGHT,CHUNK_TOP,CHUNK_BOTTOM,EXTERNAL_FACE)
+ 
+-!$OMP PARALLEL PRIVATE(j)
+ 
+   ! Update values in external halo cells based on depth and fields requested
+   ! Even though half of these loops look the wrong way around, it should be noted
+@@ -103,553 +98,551 @@
+   ! loop along the mesh edge.
+   IF(fields(FIELD_DENSITY0).EQ.1) THEN
+     IF(chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           density0(j,1-k)=density0(j,0+k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           density0(j,y_max+k)=density0(j,y_max+1-k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           density0(1-j,k)=density0(0+j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           density0(x_max+j,k)=density0(x_max+1-j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+   IF(fields(FIELD_DENSITY1).EQ.1) THEN
+     IF(chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           density1(j,1-k)=density1(j,0+k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           density1(j,y_max+k)=density1(j,y_max+1-k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           density1(1-j,k)=density1(0+j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           density1(x_max+j,k)=density1(x_max+1-j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+   IF(fields(FIELD_ENERGY0).EQ.1) THEN
+     IF(chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           energy0(j,1-k)=energy0(j,0+k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           energy0(j,y_max+k)=energy0(j,y_max+1-k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           energy0(1-j,k)=energy0(0+j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           energy0(x_max+j,k)=energy0(x_max+1-j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+   IF(fields(FIELD_ENERGY1).EQ.1) THEN
+     IF(chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           energy1(j,1-k)=energy1(j,0+k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           energy1(j,y_max+k)=energy1(j,y_max+1-k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           energy1(1-j,k)=energy1(0+j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           energy1(x_max+j,k)=energy1(x_max+1-j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+   IF(fields(FIELD_PRESSURE).EQ.1) THEN
+     IF(chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           pressure(j,1-k)=pressure(j,0+k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           pressure(j,y_max+k)=pressure(j,y_max+1-k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           pressure(1-j,k)=pressure(0+j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           pressure(x_max+j,k)=pressure(x_max+1-j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+   IF(fields(FIELD_VISCOSITY).EQ.1) THEN
+     IF(chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           viscosity(j,1-k)=viscosity(j,0+k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           viscosity(j,y_max+k)=viscosity(j,y_max+1-k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           viscosity(1-j,k)=viscosity(0+j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           viscosity(x_max+j,k)=viscosity(x_max+1-j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+   IF(fields(FIELD_XVEL0).EQ.1) THEN
+     IF(chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+1+depth
+         DO k=1,depth
+           xvel0(j,1-k)=xvel0(j,1+k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+1+depth
+         DO k=1,depth
+           xvel0(j,y_max+1+k)=xvel0(j,y_max+1-k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+1+depth
+         DO j=1,depth
+           xvel0(1-j,k)=-xvel0(1+j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+1+depth
+         DO j=1,depth
+           xvel0(x_max+1+j,k)=-xvel0(x_max+1-j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+   IF(fields(FIELD_XVEL1).EQ.1) THEN
+     IF(chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+1+depth
+         DO k=1,depth
+           xvel1(j,1-k)=xvel1(j,1+k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+1+depth
+         DO k=1,depth
+           xvel1(j,y_max+1+k)=xvel1(j,y_max+1-k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+1+depth
+         DO j=1,depth
+           xvel1(1-j,k)=-xvel1(1+j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+1+depth
+         DO j=1,depth
+           xvel1(x_max+1+j,k)=-xvel1(x_max+1-j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+   IF(fields(FIELD_YVEL0).EQ.1) THEN
+     IF(chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+1+depth
+         DO k=1,depth
+           yvel0(j,1-k)=-yvel0(j,1+k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+1+depth
+         DO k=1,depth
+           yvel0(j,y_max+1+k)=-yvel0(j,y_max+1-k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+1+depth
+         DO j=1,depth
+           yvel0(1-j,k)=yvel0(1+j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+1+depth
+         DO j=1,depth
+           yvel0(x_max+1+j,k)=yvel0(x_max+1-j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+   IF(fields(FIELD_YVEL1).EQ.1) THEN
+     IF(chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+1+depth
+         DO k=1,depth
+           yvel1(j,1-k)=-yvel1(j,1+k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+1+depth
+         DO k=1,depth
+           yvel1(j,y_max+1+k)=-yvel1(j,y_max+1-k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+1+depth
+         DO j=1,depth
+           yvel1(1-j,k)=yvel1(1+j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+1+depth
+         DO j=1,depth
+           yvel1(x_max+1+j,k)=yvel1(x_max+1-j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+   IF(fields(FIELD_VOL_FLUX_X).EQ.1) THEN
+     IF(chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+1+depth
+         DO k=1,depth
+           vol_flux_x(j,1-k)=vol_flux_x(j,1+k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+1+depth
+         DO k=1,depth
+           vol_flux_x(j,y_max+k)=vol_flux_x(j,y_max-k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           vol_flux_x(1-j,k)=-vol_flux_x(1+j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           vol_flux_x(x_max+j+1,k)=-vol_flux_x(x_max+1-j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+   IF(fields(FIELD_MASS_FLUX_X).EQ.1) THEN
+     IF(chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+1+depth
+         DO k=1,depth
+           mass_flux_x(j,1-k)=mass_flux_x(j,1+k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+1+depth
+         DO k=1,depth
+           mass_flux_x(j,y_max+k)=mass_flux_x(j,y_max-k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           mass_flux_x(1-j,k)=-mass_flux_x(1+j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+depth
+         DO j=1,depth
+           mass_flux_x(x_max+j+1,k)=-mass_flux_x(x_max+1-j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+   IF(fields(FIELD_VOL_FLUX_Y).EQ.1) THEN
+     IF(chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           vol_flux_y(j,1-k)=-vol_flux_y(j,1+k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           vol_flux_y(j,y_max+k+1)=-vol_flux_y(j,y_max+1-k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+1+depth
+         DO j=1,depth
+           vol_flux_y(1-j,k)=vol_flux_y(1+j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+1+depth
+         DO j=1,depth
+           vol_flux_y(x_max+j,k)=vol_flux_y(x_max-j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+   IF(fields(FIELD_MASS_FLUX_Y).EQ.1) THEN
+     IF(chunk_neighbours(CHUNK_BOTTOM).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           mass_flux_y(j,1-k)=-mass_flux_y(j,1+k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_TOP).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO j=x_min-depth,x_max+depth
+         DO k=1,depth
+           mass_flux_y(j,y_max+k+1)=-mass_flux_y(j,y_max+1-k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_LEFT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+1+depth
+         DO j=1,depth
+           mass_flux_y(1-j,k)=mass_flux_y(1+j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+     IF(chunk_neighbours(CHUNK_RIGHT).EQ.EXTERNAL_FACE) THEN
+-!$OMP DO
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2)
+       DO k=y_min-depth,y_max+1+depth
+         DO j=1,depth
+           mass_flux_y(x_max+j,k)=mass_flux_y(x_max-j,k)
+         ENDDO
+       ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+     ENDIF
+   ENDIF
+ 
+-!$OMP END PARALLEL
+ 
+-!$OMP END TARGET
+ 
+ END SUBROUTINE update_halo_kernel
+ 
+--- a/viscosity_kernel.f90
++++ b/viscosity_kernel.f90
+@@ -47,12 +47,10 @@
+   REAL(KIND=8)  :: ugrad,vgrad,grad2,pgradx,pgrady,pgradx2,pgrady2,grad     &
+                   ,ygrad,pgrad,xgrad,div,strain2,limiter
+ 
+-!$OMP TARGET map(from: viscosity) &
+-!$OMP  map(to: xvel0,yvel0,celldx,celldy,pressure,density0)
+ 
+-!$OMP PARALLEL
+ 
+-!$OMP DO PRIVATE(ugrad,vgrad,div,strain2,pgradx,pgrady,pgradx2,pgrady2,limiter,pgrad,xgrad,ygrad,grad,grad2)
++!$OMP TARGET TEAMS DISTRIBUTE PARALLEL DO COLLAPSE(2) &
++!$OMP   PRIVATE(ugrad,vgrad,div,strain2,pgradx,pgrady,pgradx2,pgrady2,limiter,pgrad,xgrad,ygrad,grad,grad2)
+   DO k=y_min,y_max
+     DO j=x_min,x_max
+       ugrad=(xvel0(j+1,k  )+xvel0(j+1,k+1))-(xvel0(j  ,k  )+xvel0(j  ,k+1))
+@@ -89,11 +87,9 @@
+ 
+     ENDDO
+   ENDDO
+-!$OMP END DO
++!$OMP END TARGET TEAMS DISTRIBUTE PARALLEL DO
+ 
+-!$OMP END PARALLEL
+ 
+-!$OMP END TARGET
+ 
+ END SUBROUTINE viscosity_kernel
+ 

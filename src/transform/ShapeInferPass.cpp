@@ -3,12 +3,13 @@
 #include "Passes.h"
 #include "Utils.h"
 #include "flang/Optimizer/Dialect/FIROps.h"
+#include "flang/Optimizer/Dialect/FIRType.h"
 #include "flang/Optimizer/HLFIR/HLFIROps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinAttributes.h"
-#include "mlir/IR/Matchers.h"
 #include "mlir/IR/MLIRContext.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassManager.h"
 #include "mlir/Pass/PassRegistry.h"
@@ -178,15 +179,17 @@ struct ShapeInferPass
 
               // Insert the new declareOp
               opBuilder.setInsertionPoint(dop);
+              Type refType =
+                  convertToStaticShape(dop.getResult(1).getType(), staticShape);
+              Type varType = hlfir::DeclareOp::getHLFIRVariableType(
+                  refType,
+                  llvm::isa<fir::ShapeShiftType>(dop.getShape().getType()));
               auto ndop = hlfir::DeclareOp::create(
-                  opBuilder, dop.getLoc(),
-                  convertToStaticShape(dop.getResult(0).getType(), staticShape),
-                  convertToStaticShape(dop.getResult(1).getType(), staticShape),
-                  dop.getMemref(), dop.getShape(), dop.getTypeparams(),
-                  dop.getDummyScope(), dop.getStorage(),
-                  dop.getStorageOffsetAttr(), dop.getUniqNameAttr(),
-                  dop.getFortranAttrsAttr(), dop.getDataAttrAttr(),
-                  dop.getSkipReboxAttr(), nullptr);
+                  opBuilder, dop.getLoc(), varType, refType, dop.getMemref(),
+                  dop.getShape(), dop.getTypeparams(), dop.getDummyScope(),
+                  dop.getStorage(), dop.getStorageOffsetAttr(),
+                  dop.getUniqNameAttr(), dop.getFortranAttrsAttr(),
+                  dop.getDataAttrAttr(), dop.getSkipReboxAttr(), nullptr);
               dop.replaceAllUsesWith(ndop.getResults());
               dop.erase();
             }
@@ -313,6 +316,26 @@ struct ShapeInferPass
             mmtOp.replaceAllUsesWith(neoOp.getResult());
             mmtOp.erase();
           })
+          .Case<hlfir::TransposeOp>([&](hlfir::TransposeOp transposeOp) {
+            // TRANSPOSE(A): A(M,N) -> (N,M)
+            auto res = transposeOp.getResult();
+            if (!isDynamicShape(res.getType())) {
+              return;
+            }
+            auto inputTyInfo =
+                inspectTypeInfo(transposeOp.getArray().getType());
+            assert(!inputTyInfo.isDynamic && inputTyInfo.rank == 2);
+            llvm::SmallVector<int64_t> resShape{inputTyInfo.shape[1],
+                                                inputTyInfo.shape[0]};
+            opBuilder.setInsertionPoint(transposeOp);
+            auto neoOp = hlfir::TransposeOp::create(
+                opBuilder, transposeOp.getLoc(),
+                convertToStaticShape(res.getType(), resShape),
+                transposeOp.getArray());
+            shapeMap[neoOp] = resShape;
+            transposeOp.replaceAllUsesWith(neoOp.getResult());
+            transposeOp.erase();
+          })
           .Case<hlfir::ReshapeOp>([&](hlfir::ReshapeOp reshapeOp) {
             // %18 = hlfir.reshape %bi %17 -> !hlfir.expr<?x?xf64>, where %17
             // is the array constructor [420, 93].
@@ -430,6 +453,20 @@ struct ShapeInferPass
     });
   }
 
+  // The passes after this one expect static shapes.
+  LogicalResult checkStaticShapes(func::FuncOp funcOp) {
+    WalkResult result = funcOp.walk([](Operation *op) {
+      for (Type type : op->getResultTypes()) {
+        if (isDynamicShape(type)) {
+          op->emitError("shape is still dynamic after shape inference");
+          return WalkResult::interrupt();
+        }
+      }
+      return WalkResult::advance();
+    });
+    return failure(result.wasInterrupted());
+  }
+
   void runOnOperation() override {
     PROFILE_SCOPE("shape infer", Phase::LOWERING_SHAPE_INFER);
     sliceShiftMap.clear();
@@ -439,6 +476,9 @@ struct ShapeInferPass
 
     shapeInferenceInternal(opBuilder, funcOp);
     setSliceShiftAsAttr(opBuilder, funcOp);
+    if (failed(checkStaticShapes(funcOp))) {
+      signalPassFailure();
+    }
   }
 };
 } // namespace

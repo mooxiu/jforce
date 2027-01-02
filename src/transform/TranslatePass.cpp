@@ -2,7 +2,6 @@
 #include "flang/Optimizer/Dialect/FIRType.h"
 #include "flang/Optimizer/HLFIR/HLFIRDialect.h"
 #include "flang/Optimizer/HLFIR/HLFIROps.h"
-#include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/BufferizableOpInterface.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
@@ -32,6 +31,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/SmallVectorExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
@@ -145,6 +145,12 @@ struct TranslationState {
     }
     memOrVal.dump();
     llvm_unreachable("Value is neither an SSA value nor a reference");
+  }
+
+  llvm::SmallVector<Value> getIndexValues(OpBuilder &opBuilder,
+                                          ValueRange indices) {
+    return llvm::map_to_vector(
+        indices, [&](Value idx) { return getTensorValue(opBuilder, idx); });
   }
 };
 
@@ -649,7 +655,9 @@ static void translateOperation(
         assert(declareOp.getNumResults() == 2);
         for (int i = 0; i < declareOp.getNumResults(); i++) {
           auto result = declareOp.getResult(i);
-          state.referenceMap[result] = state.referenceMap.at(memRef);
+          assert(state.referenceMap.contains(memRef));
+          auto ref = state.referenceMap.at(memRef);
+          state.referenceMap[result] = ref;
         }
       })
       .Case([&](hlfir::AssignOp assignOp) {
@@ -780,7 +788,8 @@ static void translateOperation(
           })
       .Case([&](hlfir::NoReassocOp nop) {
         assert(state.valueMap.contains(nop.getOperand()));
-        state.valueMap[nop.getResult()] = state.valueMap.at(nop.getOperand());
+        auto val = state.valueMap.at(nop.getOperand());
+        state.valueMap[nop.getResult()] = val;
       })
       .Case([&](hlfir::AsExprOp asExprOp) {
         // Read the whole variable as a value. `move` only says who frees the
@@ -967,8 +976,8 @@ static void translateOperation(
       })
       .Case([&](fir::DeclareOp declareOp) {
         assert(state.referenceMap.contains(declareOp.getMemref()));
-        state.referenceMap[declareOp.getResult()] =
-            state.referenceMap.at(declareOp.getMemref());
+        auto ref = state.referenceMap.at(declareOp.getMemref());
+        state.referenceMap[declareOp.getResult()] = ref;
       })
       .Case([&](fir::ConvertOp convertOp) {
         auto isReferenceLike = [](Type type) -> bool {
@@ -985,7 +994,8 @@ static void translateOperation(
         if (isReferenceLike(convertFrom.getType()) &&
             isReferenceLike(convertTo.getType())) {
           assert(state.referenceMap.contains(convertFrom));
-          state.referenceMap[convertTo] = state.referenceMap.at(convertFrom);
+          auto ref = state.referenceMap.at(convertFrom);
+          state.referenceMap[convertTo] = ref;
         } else {
           assert(!isReferenceLike(convertFrom.getType()));
           assert(!isReferenceLike(convertTo.getType()));
@@ -1007,38 +1017,55 @@ static void translateOperation(
           state.valueMap[convertTo] = stableHLOConvertOp.getResult();
         }
       })
-      .Case([&](::mlir::affine::AffineLoadOp loadOp) {
-        // TODO: loadOp's mem can have indices? should create a slice?
-        assert(loadOp.getNumOperands() == 1);
-        assert(loadOp.getIndices().empty());
-        state.valueMap[loadOp.getResult()] =
-            state.getTensorValue(opBuilder, loadOp.getMemref());
-      })
       .Case([&](::mlir::bufferization::ToTensorOp toTensorOp) {
         state.valueMap[toTensorOp.getResult()] =
             state.getTensorValue(opBuilder, toTensorOp.getOperand());
       })
-      .Case<affine::AffineStoreOp>([&](affine::AffineStoreOp storeOp) {
-        // TODO: can have indices
-        assert(storeOp.getIndices().empty());
-        auto storeFrom = storeOp.getValueToStore();
-        auto storeTo = storeOp.getMemRef();
-        assert(state.valueMap.contains(storeFrom));
-        auto storeToRef = state.referenceMap.at(storeTo);
-        assert(storeToRef.triplets.empty());
-        state.memoryMap[storeToRef.root] =
-            state.getTensorValue(opBuilder, storeFrom);
+      .Case([&](arith::IndexCastOp castOp) {
+        // %idx = arith.index_cast %i32 : i32 to index
+        auto outTy = toCorrespondingTensorTy(castOp.getType());
+        Value val = state.getTensorValue(opBuilder, castOp.getIn());
+        if (val.getType() != outTy) {
+          val = stablehlo::ConvertOp::create(opBuilder, castOp.getLoc(), outTy, val).getResult();
+        }
+        state.valueMap[castOp.getResult()] = val;
+      })
+      // Affine operations are not considered here, as there will be a
+      // LowerAffinePass run before this pass
+      .Case<memref::LoadOp>([&](memref::LoadOp loadOp) {
+        auto mem = loadOp.getMemRef();
+        Value loaded = state.getTensorValue(opBuilder, mem);
+        if (!loadOp.getIndices().empty()) {
+          llvm::SmallVector<int64_t> ones(loadOp.getIndices().size(), 1);
+          auto sliceOp = stablehlo::DynamicSliceOp::create(
+              opBuilder, loadOp.getLoc(), loaded,
+              state.getIndexValues(opBuilder, loadOp.getIndices()), ones);
+          loaded = stablehlo::ReshapeOp::create(
+              opBuilder, loadOp.getLoc(),
+              toCorrespondingTensorTy(loadOp.getType()), sliceOp);
+        }
+        state.valueMap[loadOp.getResult()] = loaded;
       })
       .Case<memref::StoreOp>([&](memref::StoreOp storeOp) {
-        // TODO: can have indices
-        assert(storeOp.getIndices().empty());
         auto storeFrom = storeOp.getValueToStore();
         auto storeTo = storeOp.getMemRef();
         assert(state.valueMap.contains(storeFrom));
         auto storeToRef = state.referenceMap.at(storeTo);
         assert(storeToRef.triplets.empty());
-        state.memoryMap[storeToRef.root] =
-            state.getTensorValue(opBuilder, storeFrom);
+
+        Value stored = state.getTensorValue(opBuilder, storeFrom);
+        if (!storeOp.getIndices().empty()) {
+          Value root = state.memoryMap.at(storeToRef.root);
+          llvm::SmallVector<int64_t> ones(storeOp.getIndices().size(), 1);
+          auto update = stablehlo::ReshapeOp::create(
+              opBuilder, storeOp.getLoc(),
+              RankedTensorType::get(ones, storeFrom.getType()), stored);
+          stored = stablehlo::DynamicUpdateSliceOp::create(
+              opBuilder, storeOp.getLoc(), root, update,
+              state.getIndexValues(opBuilder, storeOp.getIndices()));
+        }
+
+        state.memoryMap[storeToRef.root] = stored;
       })
       .Case([&](bufferization::MaterializeInDestinationOp mop) {
         assert(state.referenceMap.contains(mop.getDest()));
@@ -1108,8 +1135,7 @@ static void translateRegion(
   }
 }
 
-struct TranslatePass
-    : public xla_jit::impl::TranslatePassBase<TranslatePass> {
+struct TranslatePass : public xla_jit::impl::TranslatePassBase<TranslatePass> {
   llvm::DenseMap<Value, llvm::SmallVector<int64_t>>
   extractSliceShifts(func::FuncOp funcOp) {
     llvm::DenseMap<Value, llvm::SmallVector<int64_t>> sliceShiftMap;

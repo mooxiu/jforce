@@ -2,6 +2,7 @@
 // RUN: split-file %s %t
 // RUN: %jforce-opt %t/2d-axpy.mlir --jforce-clean-fir-loop | FileCheck %s --check-prefix=AXPY2D
 // RUN: %jforce-opt %t/negative-step.mlir --jforce-clean-fir-loop --canonicalize | FileCheck %s --check-prefix=NEGSTEP
+// RUN: %jforce-opt %t/shifted-bounds.mlir --jforce-clean-fir-loop | FileCheck %s --check-prefix=SHIFTED
 
 //--- 2d-axpy.mlir
 // AXPY2D-LABEL: func.func @kernel
@@ -88,6 +89,25 @@ func.func @backward_by_two() {
   %c-2 = arith.constant -2 : index
   fir.do_loop %j = %c10 to %c1 step %c-2 {
     func.call @use_index(%j) : (index) -> ()
+  }
+  return
+}
+
+//--- shifted-bounds.mlir
+// do k = i - 1, i + 1: always 3 iterations, so count from 0.
+// SHIFTED-LABEL: func.func @shifted_bounds(
+// SHIFTED:         %[[LB:.*]] = fir.convert %{{.*}} : (i32) -> index
+// SHIFTED:         fir.do_loop %[[N:.*]] = %c0{{.*}} to %c2{{.*}} step %c1
+// SHIFTED:           arith.addi %[[LB]], %[[N]] : index
+func.func @shifted_bounds(%i: i32, %x: !fir.ref<index>) {
+  %c1 = arith.constant 1 : index
+  %c1_i32 = arith.constant 1 : i32
+  %0 = arith.subi %i, %c1_i32 : i32
+  %lb = fir.convert %0 : (i32) -> index
+  %1 = arith.addi %i, %c1_i32 : i32
+  %ub = fir.convert %1 : (i32) -> index
+  fir.do_loop %k = %lb to %ub step %c1 {
+    fir.store %k to %x : !fir.ref<index>
   }
   return
 }

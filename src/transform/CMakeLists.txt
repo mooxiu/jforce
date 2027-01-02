@@ -18,6 +18,7 @@ add_library(JitTransforms STATIC
   MemOpsFoldingPass.cpp
   CleanTempsPass.cpp
   AnnotatePass.cpp
+  DescriptorArgsPass.cpp
   AliasingPass.cpp
   MarkDeadArgsPass.cpp
   ShapeInferPass.cpp
@@ -69,6 +70,7 @@ target_link_libraries(JitTransforms
     MLIRShapeDialect
     MLIRQuantDialect
     MLIRMathDialect
+    MLIRMathTransforms
     MLIRArithDialect
     MLIRGPUDialect
     MLIRIR

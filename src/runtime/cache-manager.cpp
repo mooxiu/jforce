@@ -15,13 +15,15 @@
 // TgtArgs[i]:
 llvm::SmallVector<uint64_t, 128> CacheManager::getL2JitMetasKey(
     int64_t NumArgs, void **TgtArgs, int64_t *ArgSizes, void *JitCode,
-    const llvm::DenseMap<uint32_t, bool> &shapeArgInfoMap) {
+    const llvm::DenseMap<uint32_t, bool> &shapeArgInfoMap,
+    llvm::ArrayRef<ArrayBounds> arrayBounds) {
   uintptr_t JitCodePtr = reinterpret_cast<std::uintptr_t>(JitCode);
   llvm::SmallVector<uint64_t, 128> key;
 
   key.push_back(JitCodePtr);
   for (int i = 0; i < NumArgs; i++) {
     key.push_back(ArgSizes[i]);
+    key.append(arrayBounds[i].begin(), arrayBounds[i].end());
     assert(shapeArgInfoMap.contains(i));
     if (shapeArgInfoMap.at(i)) {
       uint64_t val = reinterpret_cast<uintptr_t>(TgtArgs[i]);

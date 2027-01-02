@@ -2,15 +2,17 @@
 
 // RUN: split-file %s %t
 // RUN: %jforce-opt %t/fir-zero.mlir --jforce-translatev2 | FileCheck %s --check-prefix=FIR-ZERO
-// RUN: %jforce-opt %t/fir-convert.mlir --jforce-translatev2 | FileCheck %s --check-prefix=FIR-CONVERT
-// RUN: %jforce-opt %t/affine-load.mlir --jforce-translatev2 | FileCheck %s --check-prefix=AFFINE-LOAD
-// RUN: %jforce-opt %t/affine-store.mlir --jforce-translatev2 | FileCheck %s --check-prefix=AFFINE-STORE
+// RUN: %jforce-opt %t/fir-convert.mlir --lower-affine --jforce-translatev2 | FileCheck %s --check-prefix=FIR-CONVERT
+// RUN: %jforce-opt %t/affine-load.mlir --lower-affine --jforce-translatev2 | FileCheck %s --check-prefix=AFFINE-LOAD
+// RUN: %jforce-opt %t/affine-store.mlir --lower-affine --jforce-translatev2 | FileCheck %s --check-prefix=AFFINE-STORE
 // RUN: %jforce-opt %t/memref-store.mlir --jforce-translatev2 | FileCheck %s --check-prefix=MEMREF-STORE
+// RUN: %jforce-opt %t/one-element.mlir --lower-affine --jforce-translatev2 | FileCheck %s --check-prefix=ONE-ELEMENT
+// RUN: %jforce-opt %t/runtime-index.mlir --lower-affine --jforce-translatev2 | FileCheck %s --check-prefix=RUNTIME-INDEX
 
-// RUN: %jforce-opt %t/to-tensor.mlir --jforce-translatev2 | FileCheck %s --check-prefix=TO-TENSOR
-// RUN: %jforce-opt %t/to-buffer.mlir --jforce-translatev2 | FileCheck %s --check-prefix=TO-BUFFER
+// RUN: %jforce-opt %t/to-tensor.mlir --lower-affine --jforce-translatev2 | FileCheck %s --check-prefix=TO-TENSOR
+// RUN: %jforce-opt %t/to-buffer.mlir --lower-affine --jforce-translatev2 | FileCheck %s --check-prefix=TO-BUFFER
 // RUN: %jforce-opt %t/materialize.mlir --jforce-translatev2 | FileCheck %s --check-prefix=MATERIALIZE
-// RUN: %jforce-opt %t/func-call.mlir --jforce-translatev2 | FileCheck %s --check-prefix=FUNC-CALL
+// RUN: %jforce-opt %t/func-call.mlir --lower-affine --jforce-translatev2 | FileCheck %s --check-prefix=FUNC-CALL
 
 //--- fir-zero.mlir
 
@@ -392,5 +394,46 @@ func.func @kernel(
 
 // FUNC-CALL: return %arg0, %arg1, %[[RESULTS]]#0, %[[RESULTS]]#1
 
+//--- one-element.mlir
 
+// v(3, 4) = v(3, 4) + 1 outside of any loop: only that element changes. The
+// constant indices are in the affine map, not in the operands.
+func.func @kernel(%v: !fir.ref<!fir.array<8x6xf64>>) {
+  %m = fir.convert %v : (!fir.ref<!fir.array<8x6xf64>>) -> memref<6x8xf64>
+  %one = arith.constant 1.0 : f64
+  %old = affine.load %m[3, 2] : memref<6x8xf64>
+  %new = arith.addf %old, %one : f64
+  affine.store %new, %m[3, 2] : memref<6x8xf64>
+  return
+}
 
+// ONE-ELEMENT-LABEL: func.func @main(
+// ONE-ELEMENT-DAG: %[[C3:.*]] = stablehlo.constant dense<3> : tensor<i64>
+// ONE-ELEMENT-DAG: %[[C2:.*]] = stablehlo.constant dense<2> : tensor<i64>
+// ONE-ELEMENT: %[[SLICE:.*]] = stablehlo.dynamic_slice %arg0, %[[C3]], %[[C2]], sizes = [1, 1]
+// ONE-ELEMENT: %[[OLD:.*]] = stablehlo.reshape %[[SLICE]] : (tensor<1x1xf64>) -> tensor<f64>
+// ONE-ELEMENT: %[[NEW:.*]] = stablehlo.add %[[OLD]]
+// ONE-ELEMENT: %[[UPDATE:.*]] = stablehlo.reshape %[[NEW]] : (tensor<f64>) -> tensor<1x1xf64>
+// ONE-ELEMENT: %[[RES:.*]] = stablehlo.dynamic_update_slice %arg0, %[[UPDATE]]
+// ONE-ELEMENT: return %[[RES]] : tensor<6x8xf64>
+
+//--- runtime-index.mlir
+
+// v(i, 3) = v(i, 3) + 1 with a runtime i: the index is an index_cast.
+func.func @kernel(%v: !fir.ref<!fir.array<8x6xf64>>, %i: !fir.ref<i32>) {
+  %m = fir.convert %v : (!fir.ref<!fir.array<8x6xf64>>) -> memref<6x8xf64>
+  %one = arith.constant 1.0 : f64
+  %c2 = arith.constant 2 : index
+  %i32 = fir.load %i : !fir.ref<i32>
+  %idx = arith.index_cast %i32 : i32 to index
+  %old = memref.load %m[%c2, %idx] : memref<6x8xf64>
+  %new = arith.addf %old, %one : f64
+  memref.store %new, %m[%c2, %idx] : memref<6x8xf64>
+  return
+}
+
+// RUNTIME-INDEX-LABEL: func.func @main(
+// RUNTIME-INDEX: %[[C2:.*]] = stablehlo.constant dense<2> : tensor<i64>
+// RUNTIME-INDEX: %[[IDX:.*]] = stablehlo.convert %arg1 : (tensor<i32>) -> tensor<i64>
+// RUNTIME-INDEX: stablehlo.dynamic_slice %arg0, %[[C2]], %[[IDX]], sizes = [1, 1]
+// RUNTIME-INDEX: stablehlo.dynamic_update_slice %arg0, %{{.*}}, %[[C2]], %[[IDX]]
